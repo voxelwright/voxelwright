@@ -690,13 +690,16 @@ export const LEG_RANGES: readonly (readonly [least: number, most: number])[] = [
 
 /** A drawn body as the core's `ragdoll_spawn_drawn` reads it. None if it was drawn somewhere else than where they stand
  * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. None
- * either if a number of it is none: the core would have them standing. */
+ * either of a pose that the core would not take, for it would have them standing on legs that are not theirs: a number that is
+ * none, or a turn that is no turn. */
 export function drawnWords({ hips, stood, turns, goes, legs }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
   const moved = Math.hypot(feet[0] - stood[0], feet[2] - stood[2])
   if (!(moved <= MOVED + MOVED_SECONDS * Math.hypot(goes[0], goes[2]) && Math.abs(feet[1] - stood[1]) <= MOVED_UP)) return undefined
+  if (turns.length !== BONE_COUNT * 4) return undefined
   const words = new Float32Array(POSE_WORDS + LEG_WORDS)
   words.set(hips, 0); words.set(goes, 3); words.set(turns, 6)
   if (!words.every(Number.isFinite)) return undefined
+  for (let i = 6; i < POSE_WORDS; i += 4) if (!(Math.abs(words[i]! ** 2 + words[i + 1]! ** 2 + words[i + 2]! ** 2 + words[i + 3]! ** 2 - 1) < 0.01)) return undefined
   if (legs) words.set([legs.thigh, legs.shin, legs.ankle, legs.hipOut, -legs.hipUnder, legs.hipBehind, legs.soleBehind, legs.soleAhead], POSE_WORDS)
   return LEG_RANGES.every(([least, most], i) => words[POSE_WORDS + i]! >= least && words[POSE_WORDS + i]! <= most) ? words : words.slice(0, POSE_WORDS)
 }

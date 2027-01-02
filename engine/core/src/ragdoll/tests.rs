@@ -432,6 +432,62 @@ use super::*;
         assert!(late > -0.05, "still {:.2} in the road", -late);
     }
 
+    /// But whatever presses on them they go no deeper than anybody, and come out again. Let out of any ground for a while,
+    /// whoever came down on a floor one cell thick, or was pressed down on it, went through with a foot and stayed under it.
+    #[test]
+    fn being_let_out_of_the_ground_lets_nobody_further_in() {
+        let crouched = PoseChannels { swing_l: 1.0, swing_r: 1.0, knee_l: 1.5, knee_r: 1.5, ankle_l: 0.5, ankle_r: 0.5, ..Default::default() };
+        let low = |r: &Ragdoll| [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
+        let boards = |c: [i32; 3]| c[1] == -1;
+        // How high their soles begin over the boards, how they go, and how hard the chest is pressed down.
+        for (over, down, press) in [(2.0, -100.0, 0.0), (0.05, 0.0, 2000.0), (-0.3, 0.0, 2000.0), (-0.45, -60.0, 1000.0)] {
+            for ch in [crouched, STRIDE, PoseChannels::default()] {
+                let mut d = Drawn { hips: [0.0, 20.0, 0.0], vel: [0.0, down, 0.0], ..drawn(0.0, 0.0, &ch) };
+                d.hips[1] += over - low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, Some(&SHORT)));
+                let fall = |as_anybody: bool| {
+                    let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, Some(&SHORT));
+                    if as_anybody {
+                        r.deep = None;
+                    }
+                    r.apply_hit(BoneId::Chest, r.bones[1].pos, [0.0, -press, 500.0], 0.0, false);
+                    let mut deepest = 0.0f32;
+                    for _ in 0..240 {
+                        r.step(1.0 / 120.0, boards);
+                        deepest = deepest.max(-low(&r));
+                    }
+                    (deepest, -low(&r))
+                };
+                let ((deepest, end), (anybody, _)) = (fall(false), fall(true));
+                println!("begun {over} over the boards at {down} cells/s, pressed by {press}: {deepest:.2} in them at most, {end:.2} in the end; put out as anybody is, {anybody:.2}");
+                assert!(deepest < anybody.max(-over) + 0.15, "a foot goes {deepest:.2} into the boards, and {anybody:.2} put out as anybody is");
+                assert!(end < 0.1, "a foot stays {end:.2} in the boards");
+            }
+        }
+    }
+
+    /// And what is built on somebody who lies there does not throw them out of it.
+    #[test]
+    fn whoever_is_built_on_is_let_out_too() {
+        let built_on = |as_anybody: bool| {
+            let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &drawn(0.0, 0.0, &STRIDE), Some(&SHORT));
+            if as_anybody {
+                r.deep = None;
+            }
+            r.apply_hit(BoneId::Chest, r.bones[1].pos, [0.0, 0.0, 900.0], 0.0, false);
+            for _ in 0..360 { r.step(1.0 / 120.0, flat_floor) }
+            let mut quick = 0.0f32;
+            for _ in 0..120 {
+                r.step(1.0 / 120.0, |c| c[1] < 1);
+                quick = r.bones.iter().map(|b| v_len(b.vel)).fold(quick, f32::max);
+            }
+            (quick, 1.0 - r.aabb().0[1])
+        };
+        let ((quick, deep), (anybody, _)) = (built_on(false), built_on(true));
+        println!("a cell of ground laid over them: they go at {quick:.1} cells/s at most, and lie {deep:.2} in it after a second; put out as anybody is, {anybody:.1}");
+        assert!(quick < 40.0, "thrown out of it at {quick:.0} cells/s, and {anybody:.0} put out as anybody is");
+        assert!(deep < 0.1, "still {deep:.2} in it");
+    }
+
     /// Numbers that are no leg (a pack measured wrong) leave them everybody's, to the bit: nobody flies apart by one.
     #[test]
     fn legs_that_are_none_change_nothing() {

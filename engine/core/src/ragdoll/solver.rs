@@ -150,30 +150,42 @@ pub(super) struct WorldContact {
 
 /// How much faster than its own surface somebody is put out of a car, or of the ground (cells a second).
 pub(super) const PUT_OUT: f32 = 30.0;
-/// And for the first `LET_OUT_SECONDS` of somebody on legs of their own, who begin where they were drawn: an old man with a
-/// phone with his soles 3 cm in the road, a cook who crouches 7. Put out as fast as the rest, their shins whipped up by 15
-/// degrees in a thirtieth of a second (#1405).
+/// And how fast somebody on legs of their own is let out of the ground they began in, drawn with their soles 3 cm in the road
+/// as an old man with a phone is, or 7 as a cook who crouches. At `PUT_OUT` their shins whipped up by 15 degrees in a
+/// thirtieth of a second (#1405).
 pub(super) const LET_OUT: f32 = 8.0;
-pub(super) const LET_OUT_SECONDS: f32 = 0.25;
+/// Deeper in it than they were a substep ago by this much (cells), nothing pressed them in: the ground came to them, as where
+/// somebody builds on them, and they are let out of that too.
+const BURIED_BY: f32 = 0.5;
 
 impl WorldContact {
     /// The contact is with a surface that goes at `going` there: a car's, or (`None`) the world's, which stands. It takes
-    /// the bone along, and puts it out no faster than it goes itself and `PUT_OUT` more, or `out` if it is
-    /// the world. A car is moved by whole steps, so its cells land up to a cell deep in whoever it runs down: put out of that in one substep, they left at twice
+    /// the bone along, and puts it out no faster than it goes itself and `PUT_OUT` more. A car is moved by whole steps,
+    /// so its cells land up to a cell deep in whoever it runs down: put out of that in one substep, they left at twice
     /// its speed (#1405). A bone that was outside as the substep began is stopped at the surface, however fast it came.
     /// `pos` and `rot` are the bone's then, `h` the substep's length, and `bone` where it would be at its end.
-    fn put_out(&mut self, bone: &BoneState, going: Option<Vec3>, pos: Vec3, rot: Quat, h: f32, out: f32) {
+    ///
+    /// `deep` is told of somebody on legs of their own (`Ragdoll::deep`): how deep in the world the bone was left a substep ago.
+    /// It comes up from there at `LET_OUT`, and out of what it was pressed into since at once. At `PUT_OUT`, a foot with the
+    /// whole body coming down on it went in faster than it was put out, and out at the underside of a floor one cell thick.
+    /// Returns how deep it is left now.
+    fn put_out(&mut self, bone: &BoneState, going: Option<Vec3>, pos: Vec3, rot: Quat, h: f32, deep: Option<f32>) -> f32 {
         // (A body put somewhere by hand may have been given no speed at all that can be reckoned with.)
         let vel = going.filter(|v| v_len_sq(*v).is_finite()).unwrap_or([0.0; 3]);
         let place = |pos: Vec3, rot: Quat| v_dot(v_add(pos, q_rotate(rot, self.local_r)), self.normal);
         let was = place(pos, rot);
         self.left = (place(bone.pos, bone.rot) - was) / h - v_dot(vel, self.normal);
-        let over = v_dot(self.world_surface, self.normal) - was - (v_dot(vel, self.normal).max(0.0) + if going.is_some() { PUT_OUT } else { out }) * h;
+        let depth = v_dot(self.world_surface, self.normal) - was;
+        let over = match deep.filter(|_| going.is_none()) {
+            Some(deep) => (if depth > deep + BURIED_BY { depth } else { depth.min(deep) }) - LET_OUT * h,
+            None => depth - (v_dot(vel, self.normal).max(0.0) + PUT_OUT) * h,
+        };
         if over > 0.0 {
             self.world_surface = v_sub(self.world_surface, v_scale(self.normal, over));
         }
         self.surface_vel = vel;
         self.car = going.is_some();
+        if self.car { 0.0 } else { over.max(0.0) }
     }
 }
 
@@ -181,11 +193,15 @@ impl WorldContact {
 /// car and the world: the world does not give, so the bone gives way into the car. Pressed into the road as a car drove
 /// over it, it was kicked up at 154 cells a second as it came out from under, and into a thin wall it came out behind.
 pub(super) fn settle_contacts<G: FnMut([i32; 3]) -> Option<Vec3>>(
-    contacts: &mut Vec<WorldContact>, bones: &[BoneState], prev_pos: &[Vec3; BONE_COUNT], prev_rot: &[Quat; BONE_COUNT], going: &mut G, h: f32, out: f32,
+    contacts: &mut Vec<WorldContact>, bones: &[BoneState], prev_pos: &[Vec3; BONE_COUNT], prev_rot: &[Quat; BONE_COUNT], going: &mut G, h: f32, deep: Option<&mut [f32; BONE_COUNT]>,
 ) {
+    let mut left = [0.0f32; BONE_COUNT];
     for c in contacts.iter_mut() {
-        let vel = going(c.cell);
-        c.put_out(&bones[c.bone_idx], vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h, out);
+        let (b, vel) = (c.bone_idx, going(c.cell));
+        left[b] = left[b].max(c.put_out(&bones[b], vel, prev_pos[b], prev_rot[b], h, deep.as_ref().map(|deep| deep[b])));
+    }
+    if let Some(deep) = deep {
+        *deep = left;
     }
     if !contacts.iter().any(|c| c.car) {
         return;

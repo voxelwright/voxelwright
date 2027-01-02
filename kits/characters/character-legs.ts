@@ -25,7 +25,7 @@ const HERE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 /** What was measured, by the pack's own nodes: it outlives the mesh, which is dropped once the GPU has it (characters.ts). */
 const measured = new WeakMap<CharacterAsset['nodes'], LegFit | null>()
 
-const hasMesh = (asset: CharacterAsset) => asset.staticVertices.length >= asset.vertexCount * CHR_STATIC_FLOATS
+const hasMesh = (asset: CharacterAsset) => asset.vertexCount > 0 && asset.staticVertices.length >= asset.vertexCount * CHR_STATIC_FLOATS
   && asset.skinWeights.length >= asset.vertexCount * 4 && asset.skinJoints.length >= asset.vertexCount * 4
 
 /** The legs of somebody drawn `size` times as tall as this body was made, or undefined for one that has none to measure. */
