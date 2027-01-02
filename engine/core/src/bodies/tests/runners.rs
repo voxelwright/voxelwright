@@ -1445,7 +1445,7 @@ fn a_front_tears_with_its_trim_and_not_with_the_neighbours() {
     assert!(own > 20, "{own}");
 }
 
-/// A fence that ends 1 m from a building, and is nobody's, tears along its length as it does with nothing near it, and the building
+/// A fence that ends 90 cm from a building, and is nobody's, tears along its length as it does with nothing near it, and the building
 /// stands whole.
 #[test]
 fn a_fence_by_a_building_tears_as_any() {
@@ -1457,15 +1457,16 @@ fn a_fence_by_a_building_tears_as_any() {
         let _clear = load_synthetic_bay(&spec).unwrap();
         let fill = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, z: std::ops::Range<i32>, kind: Kind| Edit::Runs(y.flat_map(|y| z.clone().map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind }).collect());
         let mut bodies = Bodies::new();
-        for edit in [fill(590..720, 103..235, 230..300, 0), fill(590..720, 97..103, 230..300, kind(CONCRETE, OWN)), fill(650..652, 103..128, 250..290, own)] {
+        for edit in [fill(590..720, 103..235, 230..300, 0), fill(590..720, 97..103, 230..300, kind(CONCRETE, OWN)), fill(650..652, 103..128, 250..291, own)] {
             bodies.ground.push(edit, false, None);
         }
         bodies.ground.worlds_own = bodies.ground.edits.len();
         let all = |bodies: &mut Bodies, z: std::ops::Range<i32>| (103..140).flat_map(|y| z.clone().flat_map(move |z| (630..672).map(move |x| [x, y, z]))).filter(|c| bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>();
-        let (fence, house) = (all(&mut bodies, 250..290), all(&mut bodies, 300..306));
-        // (All of the opening is within the building's reach.)
+        let (fence, house) = (all(&mut bodies, 250..291), all(&mut bodies, 300..306));
+        // (All of the opening is within the building's reach. And they keep a cell clear of the fence's end: who reaches past the
+        // end of a wall only glances off it, and with their side just at it, it was the last bit of a place that said which.)
         let line = 288;
-        assert!(from != 300 || (line - 3..290).all(|z| breakup::building_of(650, z).is_none() && breakup::building_out_to(650, z).is_some()));
+        assert!(from != 300 || (line - 3..291).all(|z| breakup::building_of(650, z).is_none() && breakup::building_out_to(650, z).is_some()));
         let id = person(&mut bodies, [616, 106, line - 1], SPRINT);
         run(&mut bodies, 1.0, id, [0.0; 3]);
         assert!(bodies.smash(id, STRONG) && bodies.rupture(id, true));
@@ -1474,6 +1475,7 @@ fn a_fence_by_a_building_tears_as_any() {
         while ran.bodies.smashed(id) == 0 && ran.way.len() < 200 {
             ran.on(0.0, 1);
         }
+        assert_eq!(ran.bodies.smashed(id), 1, "{from}: they broke through: {:?}", ran.end());
         let mut left = |cells: Vec<[i32; 3]>| cells.into_iter().filter(|c| !ran.bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>();
         (left(fence), house.len(), left(house).len())
     };
