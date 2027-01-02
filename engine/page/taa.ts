@@ -867,6 +867,27 @@ fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
   return false;
 }
 
+// Whether the light on this ground has just changed: a shadow's edge went over it (#3308). A shadow has no depth or tag to
+// tell it by, and from one pixel a wire missed by this frame's samples looks the same. But a wire is thin. Beside it the
+// last picture held the background too, while beyond a shadow's edge all of it was brighter, or darker, than all there is
+// here now. Look for that four samples away, past the edge's own blur.
+const BESIDE = array<vec2f, 8>(vec2f(4.0, 0.0), vec2f(-4.0, 0.0), vec2f(0.0, 4.0), vec2f(0.0, -4.0),
+  vec2f(2.83, 2.83), vec2f(-2.83, 2.83), vec2f(2.83, -2.83), vec2f(-2.83, -2.83));
+fn leftByLight(prevUV: vec2f, now: vec2f) -> bool {
+  let outMax = vec2i(params.outputInfo.xy) - 1;
+  for (var i = 0u; i < 8u; i++) {
+    let uv = prevUV + BESIDE[i] * params.renderInfo.zw;
+    let bits = textureLoad(metaIn, clamp(vec2i(floor(uv * params.outputInfo.xy)), vec2i(0), outMax), 0).x;
+    let y = vec2f(vec2u(bits >> 22u, bits >> 27u) & vec2u(31u)) / 31.0;
+    let den = max(1.0 + y * (workExposure() - 1.0), vec2f(1e-5));
+    let old = y * workExposure() / den;
+    let margin = (0.55 / 31.0) * workExposure() / (den * den);
+    // An inverted range is a reactive layer's strength, not light.
+    if (y.x <= y.y && (old.x - margin.x > now.y || old.y + margin.y < now.x)) { return true; }
+  }
+  return false;
+}
+
 fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, histY: f32) -> Validation {
   var stretch = 0.0;
   var reject = select(0.0, 1.0, s.divergent);
@@ -1066,6 +1087,11 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let lo = min(max(cur.lo, cur.mean - gamma * cur.sigma), cur.mean) - eps;
     let hi = max(min(cur.hi, cur.mean + gamma * cur.sigma), cur.mean) + eps;
     let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);
+    // The finer samples are not bounded on plain ground, for a thin feature this frame missed. Where the history is further
+    // off than the ground's grain and a shadow has passed, they hold its old light and would lie there as specks (#3308).
+    // A still view keeps them: there the light changes under them slowly, or all at once (v.shading).
+    if (DENSE_HISTORY && useDetail > 0.0 && motion >= 0.02 && abs(histYcc.x - cur.mean.x) > 0.012 + cur.sigma.x
+        && leftByLight(prevUV, vec2f(cur.lo.x, cur.hi.x))) { useDetail = 0.0; }
     history = yCoCgToRgb(clipped.col);
     let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
     fresh = mix(fresh, cur.spatial, max(spatial * upscale, 0.70 * hold));

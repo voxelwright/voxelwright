@@ -136,14 +136,14 @@ fn cyanSign(p: vec2f) -> vec3f { return mix(vec3f(0.05, 0.8, 0.8), vec3f(0.8), s
 // A sunlit metal edge 1.2 px wide on dark cloth.
 fn glint(p: vec2f) -> f32 { return select(0.012, u.gain, abs(fract((p.x + 0.22 * p.y) / 13.0) - 0.5) * 13.0 < 0.6); }
 // A shadow on a sunlit road (#3308): how far a pixel is outside its edge, in pixels, negative inside. offset.y says whose:
-// 0 a runner's, its limbs swinging with offset.x in strides, 1 a car's, 2 nobody's, 3 all in shade.
+// 0 a runner's, its limbs swinging with offset.x in strides, 1 a car's, 2 nobody's, 3 all in shade. 4 is nobody's on a road
+// with thin cracks and scratches in its right half.
 fn limb(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
   let along = clamp(dot(p - a, b - a) / dot(b - a, b - a), 0.0, 1.0);
   return length(p - a - along * (b - a)) - r;
 }
 fn shadowEdge(p: vec2f) -> f32 {
-  if (u.offset.y > 2.5) { return -1000.0; }
-  if (u.offset.y > 1.5) { return 1000.0; }
+  if (u.offset.y > 1.5) { return select(1000.0, -1000.0, u.offset.y == 3.0); }
   if (u.offset.y > 0.5) {
     let q = abs(p - vec2f(160.0, 58.0)) - vec2f(84.0, 26.0) + 12.0;
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 12.0;
@@ -152,6 +152,18 @@ fn shadowEdge(p: vec2f) -> f32 {
   let body = min(limb(p, vec2f(140.0, 62.0), vec2f(205.0, 48.0), 12.0), limb(p, vec2f(190.0, 50.0), vec2f(168.0, 52.0 + 22.0 * swing), 5.5));
   let legs = min(limb(p, vec2f(140.0, 64.0), vec2f(104.0 + 22.0 * swing, 90.0), 6.5), limb(p, vec2f(140.0, 64.0), vec2f(104.0 - 22.0 * swing, 90.0), 6.5));
   return min(body, legs);
+}
+// In the game's pictures sunlit asphalt is about 130 of 255 with a grain of 8 either way, and 58 in the shade. That is 0.2 of
+// the light here. The shadow's edge is 2 px wide.
+fn asphalt(p: vec2f) -> f32 {
+  let q = p + u.stepPx * u.gain;
+  let grain = fract(sin(dot(floor(q / 1.5), vec2f(12.9898, 78.233))) * 43758.5453);
+  var tone = 0.26 * (0.88 + 0.24 * grain);
+  if (u.offset.y > 3.5 && p.x > 160.0) {
+    tone *= select(1.0, 0.4, abs(fract((q.y + 0.31 * q.x) / 14.0) - 0.5) * 14.0 < 0.5);
+    tone *= select(1.0, 1.8, abs(fract((q.x - 0.23 * q.y) / 19.0) - 0.5) * 19.0 < 0.5);
+  }
+  return tone * mix(0.2, 1.0, smoothstep(-1.0, 1.0, shadowEdge(p)));
 }
 @fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
   if (u.mode == 20.0) {
@@ -278,12 +290,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   if (u.mode == 23.0) { col = cyanSign(uv * OUTPUT + u.offset) * u.gain; vel = u.stepPx / OUTPUT; }
   if (u.mode == 24.0) { col = vec3f(glint(uv * OUTPUT)); vel = vec2f(0.0); }
   if (u.mode == 25.0) {
-    // Only the light on the road changes: its depth, plane and motion are the road's own, and nothing covers it. In the
-    // game's pictures sunlit asphalt is about 130 of 255 with a grain of 8 either way, and 58 in the shade. That is 0.2
-    // of the light here. The shadow's edge is 2 px wide.
-    let p = uv * OUTPUT;
-    let grain = fract(sin(dot(floor((p + u.stepPx * u.gain) / 1.5), vec2f(12.9898, 78.233))) * 43758.5453);
-    col = vec3f(0.26 * (0.88 + 0.24 * grain) * mix(0.2, 1.0, smoothstep(-1.0, 1.0, shadowEdge(p))));
+    // Only the light on the road changes: its depth, plane and motion are the road's own, and nothing covers it.
+    col = vec3f(asphalt(uv * OUTPUT));
     vel = u.stepPx / OUTPUT;
   }
   var mask = 0.0;
@@ -305,11 +313,13 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0 || u.mode >= 22.0 || (u.mode == 21.0 && !shoe))), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
-  if (u.mode == 25.0) { return vec4f(shadowEdge(pixel.xy)); }
+  if (u.mode == 25.0 && u.offset.y < 3.5) { return vec4f(shadowEdge(pixel.xy)); }
   var sum = vec3f(0.0);
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
-      let p = floor(pixel.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0 + u.offset;
+      let at = floor(pixel.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0;
+      let p = at + u.offset;
+      if (u.mode == 25.0) { sum += vec3f(asphalt(at)); continue; }
       let wall = (p - 0.5 * OUTPUT) * (u.z / 30.0) + 0.5 * OUTPUT;
       if (u.mode == 22.0) { sum += vec3f(plate(p) * u.gain); continue; }
       sum += select(wires(select(p, wall, u.mode == 17.0)), railingColour(railing(p)), u.mode == 15.0);
@@ -391,8 +401,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // The truth for a pixel is the same frame and motion with the light always what it is there now, as for #3121. A speck
     // is over 10 levels of 255 (#3143) beyond what the grain round that pixel shows there.
     const movingShadows = async () => {
-      const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = []
-      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3
+      const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = [], detail = []
+      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3, CRACKED = 4
       for (const [path, prepared] of [['prepared', true], ['full-resolution', false]]) {
         const pass = await createTaa(device, size, { prepared, depthHistory: true })
         for (const scale of [0.67, 1]) for (const [road, shapes] of [
@@ -408,6 +418,24 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
             return frames
           }
           const sun = await film(SUN), shade = await film(SHADE)
+          if (!still) {
+            // What the road itself must keep as it goes by: its grain, and thin cracks and scratches, against 64 samples.
+            const off = [0, 0], count = [0, 0]
+            let last
+            for (let f = 0; f < FRAMES; f++) {
+              const data = await picture(f, CRACKED, { reference: f >= FROM, pixels: f >= FROM })
+              if (!data) continue
+              last = data
+              for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) {
+                const half = x < 156 ? 0 : x > 164 ? 1 : -1, i = y * W + x
+                if (half >= 0) { off[half] += (level(data, i) - level(data, i + W * H)) ** 2; count[half]++ }
+              }
+            }
+            const label = `road-${-road[1]}-${path}-${scale}`
+            await save(last, label)
+            await save(last, `${label}-truth`, W * H * 4)
+            detail.push({ path, scale, speed: -road[1], grain: Math.sqrt(off[0] / count[0]), cracks: Math.sqrt(off[1] / count[1]) })
+          }
           for (const [name, shape] of shapes) {
             const frames = await film(shape)
             const edge = (f, x, y) => x < 0 || y < 0 || x >= W || y >= H ? NaN : frames[f][(y * W + x + W * H) * 4]
@@ -450,14 +478,14 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         }
         pass.destroy()
       }
-      return results
+      return { shadows: results, roads: detail }
     }
-    const shadows = await movingShadows()
+    const { shadows, roads } = await movingShadows()
     if (only) {
       read.destroy(); uniform.destroy(); eye.destroy()
       for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
       const error = await device.popErrorScope()
-      return { shadows, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+      return { shadows, roads, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
     }
 
     const mean = (data, c = 3, x0 = 48, x1 = 136) => {
@@ -929,7 +957,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { shadows, relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { shadows, roads, relight, relightSeconds, levelBias, upscaled, lamp, signs, drift, glints, quadrants, returned, steps, gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, { capture: Boolean(capture), only: Boolean(only), edit: switchName && SWITCHES[switchName] })
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -942,6 +970,10 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const ok = [s.dark, s.light].every(({ n, over, worst }) => n > 0 && over / n <= 1e-3 && worst <= 20)
     check(ok, `${s.path} ${s.name}'s shadow ${s.speed ? `with the road going by at ${s.speed} px a frame` : 'standing still'} at ${s.scale}x: dark specks on sunlit road ${say(s.dark)}; light specks in the shadow ${say(s.light)}`)
     console.log(`       with no history: dark ${say(s.fresh.dark)}; light ${say(s.fresh.light)}`)
+  }
+  // Half of what can just be seen for the thin lines, a quarter for the grain. Without the finer samples the lines are 6 to 8 off.
+  for (const r of report.roads) {
+    check(r.grain <= 2.5 && r.cracks <= 5, `${r.path} road going by at ${r.speed} px a frame at ${r.scale}x keeps its detail, RMS levels of 255 from 64 samples: grain ${r.grain.toFixed(2)}, cracks and scratches ${r.cracks.toFixed(2)}`)
   }
   if (only) {
     check(report.faults.length === 0, `no device errors ${report.faults.join(' ')}`)
