@@ -642,6 +642,24 @@ impl Bodies {
         self.release_from(low, size, (at, radius), max_bodies, crush_tag)
     }
 
+    /// What nothing holds up in the box of `size` from `low` on comes loose: at once, or after what is still being asked in
+    /// some of the same place.
+    pub(super) fn release_within(&mut self, low: [i32; 3], size: [usize; 3], (at, radius): ([i32; 3], i32), max_bodies: usize, crush_tag: u32) {
+        let waits = self.support_jobs.iter().any(|j| (0..3).all(|a| low[a] < j.low()[a] + j.size()[a] as i32 && j.low()[a] < low[a] + size[a] as i32));
+        if !waits {
+            self.release_from(low, size, (at, radius), max_bodies, crush_tag);
+            return;
+        }
+        self.wake_in_cells(low, [0, 1, 2].map(|a| low[a] + size[a] as i32), 2);
+        if self.support_jobs.len() >= self.support_job_limit() {
+            self.finish_front_support_job();
+        }
+        let mut job = crate::support::SupportJob::new_deferred(low, size, Some((at, radius)), max_bodies, self.ground.edit_gen);
+        job.set_phone(self.tier == Tier::Phone);
+        job.set_crush_tag(crush_tag);
+        self.queue_support(job);
+    }
+
     /// What nothing holds up in the box of `size` from `low` on comes loose, at once.
     pub(super) fn release_from(&mut self, low: [i32; 3], size: [usize; 3], (at, radius): ([i32; 3], i32), max_bodies: usize, crush_tag: u32) -> usize {
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];

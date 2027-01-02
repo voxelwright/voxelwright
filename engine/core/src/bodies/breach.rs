@@ -743,6 +743,7 @@ impl Bodies {
             // (The picture is told in the same rows: in what is air to a body they change nothing else.)
             gap.drawn.retain(|&(c, _)| self.ground.kind(c[0], c[1], c[2]) == 0);
             gap.cells.extend(std::mem::take(&mut gap.drawn).into_iter().map(|(c, kind)| (c, kind, true)));
+            let way = gap.wall.as_ref().map_or(0, |w| w.thin);
             let torn = gap.wall.take().map(|wall| self.tear(&gap, &wall)).filter(|t| !t.cells.is_empty());
             let more = torn.iter().flat_map(|t| t.cells.iter().map(|c| c.0).chain(t.drawn.iter().copied()));
             let mut runs: Vec<Run> = gap.cells.iter().map(|c| c.0).chain(more).map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
@@ -814,7 +815,7 @@ impl Bodies {
             let spent = (self.next - before) as usize;
             let (mut lo, mut hi, mut topped) = (lo, hi, topped);
             if let Some(torn) = &torn {
-                self.slabs(&gap, torn);
+                self.slabs(&gap, torn, way);
                 let (low, high) = bounds(torn.cells.iter().map(|c| c.0));
                 (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(low[a])), [0, 1, 2].map(|a| hi[a].max(high[a])));
                 topped |= torn.cells.iter().any(|(c, _)| self.ground.solid(c[0], c[1] + 1, c[2]));
@@ -827,16 +828,17 @@ impl Bodies {
             let left = CRASH_LUMPS.saturating_sub(spent);
             // (As far up as that may be, if anything stands on it.)
             let over = if topped { OVER } else { ROUND };
-            if torn.is_some() && self.support_jobs.is_empty() {
+            if torn.is_some() {
                 // As far round it as round an opening, and no farther in front of the wall and behind it: a box as deep as a tear is
-                // wide let a table's top go that had hung there on its own. Nothing under it is asked, for it took nothing from
-                // there, and a floor looked at so far to all sides was found to carry less than it does.
-                let low = [lo[0] - ROUND, lo[1], lo[2] - ROUND];
-                let size = [hi[0] - lo[0] + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + over, hi[2] - lo[2] + 1 + 2 * ROUND].map(|s| s as usize);
-                self.release_from(low, size, ([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0), left, 0);
+                // wide let a table's top go that had hung there on its own. Under it only the floor is in the box, and stays: what
+                // is lowest in a box counts as held, and hangs on for good if it is no floor. A floor looked at from farther under
+                // and so far to all sides was found to carry less than it does.
+                let low = [lo[0] - ROUND, lo[1] - 1, lo[2] - ROUND];
+                let size = [hi[0] - lo[0] + 1 + 2 * ROUND, hi[1] - lo[1] + 2 + over, hi[2] - lo[2] + 1 + 2 * ROUND].map(|s| s as usize);
+                self.release_within(low, size, ([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0), left, 0);
                 continue;
             }
-            let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + if torn.is_some() { 0 } else { ROUND });
+            let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + ROUND);
             let size = [wide, (below + over).max(2 * below), wide].map(|s| s as usize);
             self.release_box_below_tagged([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0, size, below, left, 0);
         }

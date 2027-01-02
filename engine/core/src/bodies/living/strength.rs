@@ -53,6 +53,13 @@ pub(in crate::bodies) struct Strength {
     slabs: Vec<u32>,
 }
 
+impl Strength {
+    /// Whether a body was broken out of something by someone on foot, a moment ago.
+    pub(in crate::bodies) fn is_piece(&self, id: u32) -> bool {
+        self.pieces.iter().any(|p| p.id == id)
+    }
+}
+
 impl Live {
     /// Whether it may have strength at all: one that goes on its own legs, and is no ghost, nor one who swims, flies, walks on
     /// walls or lies limp.
@@ -176,7 +183,7 @@ impl Bodies {
         let list = &self.list;
         for one in self.strength.given.iter_mut().filter(|s| s.mass > 0.0) {
             if !list.iter().any(|b| b.id == one.id && b.live.as_ref().is_some_and(|l| l.may_be_strong())) {
-                one.mass = 0.0;
+                (one.mass, one.tears) = (0.0, false);
             }
         }
     }
@@ -184,7 +191,7 @@ impl Bodies {
     /// It has strength no more: it was put somewhere else, or up a wall.
     pub(super) fn weakens(&mut self, id: u32) {
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
-            one.mass = 0.0;
+            (one.mass, one.tears) = (0.0, false);
         }
     }
 

@@ -3733,6 +3733,13 @@ pub fn light_built(x: i32, y: i32, z: i32) -> Kind {
     heroes[..n as usize].iter().flatten().map(|(h, u, w)| landmarks::light_built(h.sort, (*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05)).find(|&k| k != 0).unwrap_or(0)
 }
 
+/// Which whole building a cell is a wall, a floor or anything else of, if it is of one.
+pub(crate) fn house_at([x, y, z]: [i32; 3]) -> Option<u32> {
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let (heroes, n) = heroes_at(x, z, 1);
+    heroes[..n as usize].iter().flatten().find(|(h, u, w)| landmarks::furnished(h.sort, |house| house.kind_at((*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05, 0.05)).is_some_and(|k| k != 0)).map(|(h, ..)| h.sort)
+}
+
 /// A piece of furniture in a whole building: which building, and which of its pieces.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
