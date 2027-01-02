@@ -872,7 +872,8 @@ fn leftByMesh(p: vec2i, outMax: vec2i, tag: u32, still: bool) -> bool {
 // tell it by, and from one pixel a crack missed by this frame's samples looks the same. So look to each side, on the same
 // plane only, at the depth it had before the camera moved. Past the edge's own blur, four samples away, the last picture was
 // all brighter, or all darker, than it is here. That is so beside paint and beside a shadow that stands still, too. But only
-// an edge that moved had that light nearer by as well, one to three samples away, where it is gone now.
+// an edge that moved had that light nearer by as well, one to three samples away, where it is gone now. Each place looked at
+// is taken to have moved as the centre did: a known limit at a steep slope close by, and beside another surface.
 const BESIDE = array<vec2f, 8>(vec2f(4.0, 0.0), vec2f(-4.0, 0.0), vec2f(0.0, 4.0), vec2f(0.0, -4.0),
   vec2f(2.83, 2.83), vec2f(-2.83, 2.83), vec2f(2.83, -2.83), vec2f(-2.83, -2.83));
 fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos: vec2f) -> bool {
@@ -880,6 +881,8 @@ fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos:
   let renderMax = vec2i(params.renderInfo.xy) - 1;
   let jitter = params.jitterFlags.xy;
   let exposure = workExposure();
+  let own = clamp(vec2i(floor(renderPos - jitter)), vec2i(0), renderMax);
+  let here = vec2i(floor(prevUV * params.outputInfo.xy));
   for (var i = 0u; i < 8u; i++) {
     let far = (prevUV + BESIDE[i] * params.renderInfo.zw) * params.outputInfo.xy;
     let bits = textureLoad(metaIn, clamp(vec2i(floor(far)), vec2i(0), outMax), 0).x;
@@ -895,10 +898,15 @@ fn leftByLight(s: Surface, cur: Footprint, depth: f32, prevUV: vec2f, renderPos:
       // The very spot this sample shows, in the last picture, and half a pixel nearer the centre: the stored picture is a pixel
       // wide, so right beside an edge that stands still it would hold some of the light from the other side.
       let before = ((vec2f(tap) + 0.5 + jitter) * params.renderInfo.zw + s.vel) * params.outputInfo.xy - BESIDE[i] * 0.125;
-      let sub = loadSub(vec2i(floor(before)));
+      // Not the pixel itself: a thin line this frame missed, as bright as a wider one beside it, would pass for old light.
+      let spot = vec2i(floor(before));
+      if (all(tap == own) || all(spot == here)) { continue; }
+      let sub = loadSub(spot);
       let lit = sub * exposure / max(1.0 + sub * (exposure - 1.0), vec4f(1e-5));
       let mean = dot(lit, vec4f(0.25));
-      if (mean >= old.x && mean <= old.y && abs(now - cur.mean.x) < 0.75 * abs(mean - cur.mean.x)) { return true; }
+      // On a strong texture one sample can still have the old light, however far it is from the mean here.
+      if (mean >= old.x && mean <= old.y && (now < old.x || now > old.y)
+        && abs(now - cur.mean.x) < 0.75 * abs(mean - cur.mean.x)) { return true; }
     }
   }
   return false;

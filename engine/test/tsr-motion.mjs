@@ -162,7 +162,9 @@ fn shadowEdge(p: vec2f) -> f32 {
 // Four strips of things with a line of 1 to 1.2 px beside them, 3 px away: a crack by a painted stripe 5 px wide, a crack by
 // the edge of a shadow that stands on the ground, a wire over a roof against the sky, and a glazing bar by a window's frame.
 // With offset.y 6 the line runs from 1.5 to 4.5 px away along its strip. So a rule that looks for a contrast at any one
-// distance meets the edge of the thing itself somewhere, at each scale.
+// distance meets the edge of the thing itself somewhere, at each scale. With 7 the line is also as light or dark as the thing
+// it is beside, as a thin white line by a crosswalk bar is: a rule that reads the line's own past takes it for the bar's light.
+// (The grain is the usual sine hash, whose last digits are the card's own: readings can differ a little on another card.)
 // Gives the light, 1 within 2 px of such a line, and 1 where there is only sky.
 fn beside(q: vec2f) -> vec3f {
   let strip = floor(q.x / 80.0);
@@ -176,7 +178,10 @@ fn beside(q: vec2f) -> vec3f {
   if (strip == 1.0) { light *= select(1.0, 0.2, solid); }
   if (strip == 2.0) { light = select(0.55, 0.12 * grain, solid); }
   if (strip == 3.0) { light = select(0.05, 0.5, solid); }
-  if (line < select(0.5, 0.6, strip == 2.0)) { light = select(light * 0.4, 0.3, strip == 3.0); }
+  if (line < select(0.5, 0.6, strip == 2.0)) {
+    light = select(light * 0.4, 0.3, strip == 3.0);
+    if (u.offset.y > 6.5) { light = array<f32, 4>(0.62 * grain, 0.052 * grain, 0.12 * grain, 0.5)[u32(strip)]; }
+  }
   return vec3f(light, select(0.0, 1.0, line < 2.0), select(0.0, 1.0, strip == 2.0 && !solid));
 }
 // Mode 26 is the same road from a camera that drives on over it, 2 m up. Depth runs level to the horizon, as it does below
@@ -454,12 +459,12 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // is over 10 levels of 255 (#3143) beyond what the grain round that pixel shows there.
     const movingShadows = async () => {
       const FRAMES = 28, FROM = 20, LEFT = 8, CLEAR = 4, STRIDE = 40, results = [], detail = [], lines = []
-      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3, CRACKED = 4, BESIDE = 5, SLANTED = 6
+      const RUNNER = 0, CAR = 1, SUN = 2, SHADE = 3, CRACKED = 4, BESIDE = 5, SLANTED = 6, ALIKE = 7
       for (const [path, prepared] of [['prepared', true], ['full-resolution', false]]) {
         const pass = await createTaa(device, size, { prepared, depthHistory: true })
         // Nothing here changes its light, so a line beside something keeps what the finer samples give it.
-        for (const scale of [0.67, 1]) for (const shape of [BESIDE, SLANTED]) for (const speed of [0.61, 2.97, 4.8, 7.74]) {
-          const off = [0, 0, 0, 0], n = [0, 0, 0, 0], label = `beside-${shape === SLANTED ? 'slanted-' : ''}${speed}-${path}-${scale}`
+        for (const scale of [0.67, 1]) for (const shape of [BESIDE, SLANTED, ALIKE]) for (const speed of [0.61, 2.97, 4.8, 7.74]) {
+          const off = [0, 0, 0, 0], n = [0, 0, 0, 0], label = `beside-${['', 'slanted-', 'alike-'][shape - BESIDE]}${speed}-${path}-${scale}`
           let last
           for (let f = 0; f < FRAMES; f++) {
             const data = await render(pass, f, { mode: 25, gain: f, step: [0, -speed], offset: [0, shape], delta: 0, scale,
@@ -474,7 +479,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
           }
           await save(last, label)
           await save(last, `${label}-truth`, W * H * 4)
-          lines.push({ path, scale, speed, slanted: shape === SLANTED, off: off.map((v, i) => Math.sqrt(v / n[i])) })
+          lines.push({ path, scale, speed, slanted: shape !== BESIDE, alike: shape === ALIKE, off: off.map((v, i) => Math.sqrt(v / n[i])) })
         }
         for (const scale of [0.67, 1]) for (const [road, shapes, drive = 0] of [
           [[0.6, -4.8], [['runner', RUNNER]]], [[0.3, -2.97], [['car', CAR]]], [[0.6, -7.74], [['car', CAR]]],
@@ -1089,10 +1094,15 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     0.67: { 0.61: [5.23, 5.16, 15.91, 10.98], 2.97: [4.20, 4.18, 9.82, 7.91], 4.8: [5.84, 5.76, 13.93, 10.97], 7.74: [6.58, 6.68, 13.99, 12.56] },
     1: { 0.61: [5.99, 5.94, 12.43, 10.86], 2.97: [3.04, 2.99, 4.55, 5.24], 4.8: [4.40, 4.29, 8.59, 7.59], 7.74: [4.61, 4.59, 9.08, 8.29] },
   }
+  // The same with each line as light or dark as what it is beside.
+  const unruledAlike = {
+    0.67: { 0.61: [NaN], 2.97: [NaN], 4.8: [NaN], 7.74: [NaN] },
+    1: { 0.61: [NaN], 2.97: [NaN], 4.8: [NaN], 7.74: [NaN] },
+  }
   for (const r of report.lines) {
     const [paint, shadow, roof, window] = r.off.map(v => v.toFixed(2))
-    const most = r.slanted ? unruled[r.scale][r.speed].map(v => v + 0.5) : r.scale < 1 ? [7, 7, 17, 12] : [6.4, 6.4, 10.3, 10.6]
-    check(r.off.every((v, i) => v <= most[i]), `${r.path} at ${r.speed} px a frame at ${r.scale}x, a thin line beside something${r.slanted ? ', 1.5 to 4.5 px from it,' : ''} keeps its detail, RMS levels of 255 from 64 samples: crack by paint ${paint}, by a standing shadow ${shadow}, wire by a roof ${roof}, bar by a window frame ${window}`)
+    const most = r.slanted ? (r.alike ? unruledAlike : unruled)[r.scale][r.speed].map(v => v + 0.5) : r.scale < 1 ? [7, 7, 17, 12] : [6.4, 6.4, 10.3, 10.6]
+    check(r.off.every((v, i) => v <= most[i]), `${r.path} at ${r.speed} px a frame at ${r.scale}x, a thin line beside something${r.slanted ? ', 1.5 to 4.5 px from it,' : ''}${r.alike ? ' and as light or dark,' : ''} keeps its detail, RMS levels of 255 from 64 samples: ${r.alike ? 'stripe' : 'crack'} by paint ${paint}, by a standing shadow ${shadow}, wire by a roof ${roof}, bar by a window frame ${window}`)
   }
   if (only) {
     check(report.faults.length === 0, `no device errors ${report.faults.join(' ')}`)
