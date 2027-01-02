@@ -2422,10 +2422,12 @@ fn shop_flank(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &S
     }
     let (zone_floor, is_cafe) = gp.side_shop(side_idx);
     // `zone_floor` is sampled at the stair-side doorway, up to 10-15 m from the corner street on wide blocks.
-    // When the front street slopes > 60 cm away from the corner, anchor the wrapping bays to the actual corner
-    // sidewalk grade so sloped corner storefronts are not dropped to a blank wall + small window (#3231).
+    // When the corner street climbs > 60 cm uphill above `zone_floor`, anchor the wrapping bays to the corner
+    // sidewalk grade so uphill corner storefronts are not dropped to a blank wall + small window (#3231).
+    // Never re-anchor downhill below `zone_floor`, or side display glass would sit below the room's interior floor
+    // slab and look into solid foundation.
     let corner_grade = round4(site.ground(side_idx, f32::from(corner_pier)) + 1.0);
-    let ref_floor = if (corner_grade - zone_floor).abs() > 24 { corner_grade } else { zone_floor };
+    let ref_floor = if corner_grade > zone_floor + 24 { corner_grade } else { zone_floor };
     // Reserve >= 28 q below `belt_top` so `dress::band(..., belt_top - 4)` always clears `LEAST_BAND` (15 q)
     // and emits the wrapping joinery, fascia band, signboard, and `b.front` tenancy slot (#3231).
     let band_head_cap = head_cap.min(belt_top - 28);

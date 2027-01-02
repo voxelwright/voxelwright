@@ -215,11 +215,14 @@ class PlacesSourcesTests(unittest.TestCase):
             (20.0, -10.0, 20.0, 40.0, "Sanchez Street", 2),
         ]
         road_grid = {(0, 0): [0, 1], (-1, 0): [0], (0, -1): [1]}
-        snap = ps.snap_poi_to_facade(5.0, 11.5, bldgs, bldg_grid, roads, road_grid, 50.0, addr="3903 24th Street")
-        self.assertIsNotNone(snap)
-        self.assertEqual(snap["st"], "24th Street")
-        self.assertLess(snap["nz"], -0.9)
-        self.assertGreaterEqual(snap["w"], 2.4)
+        # Exercise the end-to-end fuse_storefronts path (same signature on main: fails behaviorally on main by snapping to Sanchez St).
+        lon, lat = ps.FROM_UTM.transform(500_005.0, 4_249_988.5)
+        overture = [{"src": "ov", "name": "Trad Bone Broth", "brand": "", "cat": "grocery", "conf": 0.95, "addr": "3903 24th Street", "lon": lon, "lat": lat}]
+        kept = ps.fuse_storefronts(overture, [], bldgs, bldg_grid, roads, road_grid, 50.0)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["st"], "24th Street")
+        self.assertLess(kept[0]["nz"], -0.9)
+        self.assertGreaterEqual(kept[0]["w"], 2.4)
 
     def test_snap_poi_prefers_addressed_street_over_longer_cross_street(self):
         # Rectangular corner building (8 m on Judah St, 24 m on 46th Ave) where 46th Ave is closer/longer.
@@ -233,10 +236,12 @@ class PlacesSourcesTests(unittest.TestCase):
             (16.0, -10.0, 16.0, 50.0, "46th Avenue", 2),
         ]
         road_grid = {(0, 0): [0, 1], (-1, 0): [0], (0, -1): [1]}
-        snap = ps.snap_poi_to_facade(6.5, 13.0, bldgs, bldg_grid, roads, road_grid, 50.0, addr="4099 Judah Street")
-        self.assertIsNotNone(snap)
-        self.assertEqual(snap["st"], "Judah Street")
-        self.assertLess(snap["nz"], -0.9)
+        lon, lat = ps.FROM_UTM.transform(500_006.5, 4_249_987.0)
+        overture = [{"src": "ov", "name": "Outer Corner Market", "brand": "", "cat": "grocery", "conf": 0.92, "addr": "4099 Judah Street", "lon": lon, "lat": lat}]
+        kept = ps.fuse_storefronts(overture, [], bldgs, bldg_grid, roads, road_grid, 50.0)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["st"], "Judah Street")
+        self.assertLess(kept[0]["nz"], -0.9)
 
 
 if __name__ == "__main__":

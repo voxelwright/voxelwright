@@ -37,7 +37,7 @@ const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls &
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
 import { tenantBoards } from '../../../engine/page/fitting-wire.ts'
-import { type HouseCore, houseIdsNear, houseLotKey, isCornerWrap, type LetFront, letFrontsOf, matchesFront, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
+import { type HouseCore, houseIdsNear, houseLotKey, isCornerWrap, type LetFront, letFrontsOf, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -477,23 +477,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
               for (let gx = fgx0; gx <= fgx1; gx++) {
                 for (const s2 of shopGrid.get(bucketKey(gx, gz)) ?? []) {
                   if (!lettingShops.has(s2) || compShops.has(s2)) continue
-                  if (matchesFront(s2, f)) {
+                  if (Math.hypot(f.x - s2.x, f.z - s2.z) < TENANT_REACH && f.nx * s2.nx + f.nz * s2.nz > 0.7) {
                     compShops.add(s2)
                     queueShops.push(s2)
                   }
                 }
               }
             }
+            // Pull orthogonal wraparound fronts of the same corner unit into the component symmetrically so an
+            // untenanted side-street board carries the corner tenant's name regardless of which face is reached first.
+            for (let m = 0; m < fronts.length; m++) {
+              if (fronts[m] !== f && isCornerWrap(f, fronts[m])) addFront(fronts[m])
+            }
           }
           for (let j = 0; j < fronts.length; j++) {
             const f = fronts[j]
-            if (compFronts.has(f) || !matchesFront(s, f)) continue
+            if (compFronts.has(f)) continue
+            if (Math.hypot(f.x - s.x, f.z - s.z) >= TENANT_REACH || f.nx * s.nx + f.nz * s.nz <= 0.7) continue
             addFront(f)
-            // Pull orthogonal wraparound fronts of the same corner unit into the component so an untenanted side-street
-            // board carries the corner tenant's name while a real second tenant on the cross street still claims its own.
-            for (let m = 0; m < fronts.length; m++) {
-              if (m !== j && isCornerWrap(f, fronts[m])) addFront(fronts[m])
-            }
           }
         }
       }
