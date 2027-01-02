@@ -1,7 +1,7 @@
 import type { CharacterClipOverride, CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './character-renderer.ts'
 import type { Hud } from './hud.ts'
 import type { Marcher } from './march.ts'
-import type { People } from './people.ts'
+import type { People, Person } from './people.ts'
 import type { Me } from './person.ts'
 
 export interface CharacterCatalogEntry {
@@ -32,6 +32,44 @@ export interface CharacterCatalog {
   readonly exportsDir?: string
 }
 
+/** Structured readiness snapshot returned by `AvatarController.ensureInitialReady` (#3286). */
+export interface InitialPreloadStatus {
+  readonly ready: boolean
+  readonly playerReady: boolean
+  readonly backupReady: boolean
+  readonly nearbyReady: boolean
+  readonly usedBackupForPlayer: boolean
+  readonly rosterFallback: boolean
+  readonly timedOut: boolean
+  readonly playerAvatar: string | null
+  readonly backupAvatar: string | null
+  readonly preloadedNearby: readonly string[]
+  readonly failedSkins: readonly string[]
+}
+
+/** Optional nearby-pedestrian sampling and budget controls for `AvatarController.ensureInitialReady` (#3286). */
+export interface InitialCharacterPreloadOptions {
+  /** Collects live pedestrians around the initial spawn view once street life is ready. */
+  readonly collectNearbyPeople?: () => {
+    readonly people: readonly Person[]
+    readonly eye: readonly [number, number, number]
+    readonly forward?: readonly [number, number, number]
+  }
+  /** Maximum total time (ms) initial preload may hold the loader before returning a bounded fallback status. */
+  readonly timeoutMs?: number
+  /** Maximum distinct nearby pedestrian skins to preload before control handoff (defaults to 4 phone / 8 desktop). */
+  readonly maxNearbySkins?: number
+}
+
+/** Optional timeout overrides for initial character preloading and retries (mainly for deterministic tests, #3286). */
+export interface AvatarPreloadTimeouts {
+  readonly charFetchMs?: number
+  readonly manifestMs?: number
+  readonly totalMs?: number
+  readonly retryCooldownMs?: number
+  readonly retryDelayMs?: number
+}
+
 export interface AvatarController {
   /** Loads and equips an animated character (by manifest slug or URL) on the local player. */
   use(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
@@ -57,6 +95,11 @@ export interface AvatarController {
   unload(id?: string): void
   /** Recreates the GPU character renderer on the replacement device and replays active player/resident avatars (#1495). */
   rebindGpu(next: { readonly device: GPUDevice; readonly march: Marcher; readonly folk: People }): Promise<void>
+  /**
+   * Awaits initial character preloading (player avatar, pinned animated backup, and nearby spawn pedestrian skins)
+   * before initial loading dismisses (#3286). Bounded so a stalled fetch never hangs the loader indefinitely.
+   */
+  ensureInitialReady?(opts?: InitialCharacterPreloadOptions): Promise<InitialPreloadStatus>
 }
 
 export interface AvatarControllerDeps {
@@ -69,9 +112,17 @@ export interface AvatarControllerDeps {
   readonly query: URLSearchParams
   readonly sfResidents?: boolean
   readonly defaultResidentSkins?: boolean
-  readonly afterNearPaint: Promise<void>
-  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted (or after a bounded fallback wait). */
+  /**
+   * Retained for call-site compatibility only; initial character preloading starts immediately in parallel
+   * during loading rather than gating on city near-paint (#3286).
+   */
+  readonly afterNearPaint?: Promise<void>
+  /** The character the player wears unless the address says otherwise (#1059): preloaded immediately during initial loading (#3286). */
   readonly defaultPlayerAvatar?: string
+  /** Whether the active device is a phone (selects phone preload caps and timeouts; defaults to `DEVICE === 'phone'`). */
+  readonly phone?: boolean
+  /** Optional timeout overrides for initial preload and retries (#3286). */
+  readonly preloadTimeouts?: AvatarPreloadTimeouts
   /** Reads the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600) so lazy boot & post-device-loss creation inherit it immediately. */
   readonly getCharPbrLod?: () => 'low' | 'med' | 'high'
   readonly resetTaa: () => void

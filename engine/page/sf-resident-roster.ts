@@ -13,8 +13,16 @@ export const SF_SPECIALIST_SKINS = {
 /** The San Francisco player's own packed character (#1059): equipped by default where the release ships it. */
 export const SF_PLAYER_SKIN = 'player-one'
 
+/** Shipped animated backup rig preloaded and pinned so recovery during play never leaves the player invisible (#3286). */
+export const SF_BACKUP_PLAYER_SKIN = 'style-c'
+
+/** Resolves the pinned animated backup character slug for a given primary player skin (#3286). */
+export function backupAvatarFor(primarySlug: string): string {
+  return primarySlug === SF_PLAYER_SKIN ? SF_BACKUP_PLAYER_SKIN : SF_PLAYER_SKIN
+}
+
 /** Shipped rigged fallback roster if `/characters/manifest.json` fails or a secondary pass (e.g. portal) needs lightweight skinned NPCs (#3252). */
-export const FALLBACK_RESIDENT_ROSTER: readonly string[] = ['style-c', SF_PLAYER_SKIN]
+export const FALLBACK_RESIDENT_ROSTER: readonly string[] = [SF_BACKUP_PLAYER_SKIN, SF_PLAYER_SKIN]
 
 export type SfSpecialistSkin = typeof SF_SPECIALIST_SKINS[keyof typeof SF_SPECIALIST_SKINS]
 

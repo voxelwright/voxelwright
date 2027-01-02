@@ -81,15 +81,29 @@ export type CharacterPlacement = 'skinned' | 'hidden'
 export const SELF_LIT_LIMBS = 13
 export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
 
+export interface CharacterLoadOptions {
+  readonly force?: boolean
+  /** Optional bounded timeout (ms) for this load (aborts fetch/body read and releases the phone load slot on expiry, #3286). */
+  readonly timeoutMs?: number
+  /** Optional external abort signal for cancelling a load cleanly. */
+  readonly signal?: AbortSignal
+}
+
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` when none is loaded/assigned yet. */
   avatarFor(p: Person): string | null
+  /** Resolves the preferred avatar id this `Person` wants to wear even before it has finished loading (#3286). */
+  preferredAvatarFor?(p: Person): string | null
   /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
-  load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
+  load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo>
   /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */
   loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
   /** Sets the local player's avatar (pass `null` to clear). */
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Pins a preloaded animated backup avatar so LRU eviction on phone never discards it during gameplay (#3286). */
+  setBackupAvatar?(avatarId: string | null): void
+  /** Overrides default pack fetch timeout (ms) for renderer-initiated loads such as clip donor loans (#3286). */
+  setFetchTimeoutMs?(ms: number): void
   /** The recordings the player's body can climb by (traverse.ts): empty until a character is equipped. */
   playerTakes(): Takes
   /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */

@@ -1096,7 +1096,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     canvas,
     query,
     ...avatarDefaults,
-    afterNearPaint: Promise.race([pipelines.afterNearPaint, pipelines.loaderDone]),
+    phone,
     getCharPbrLod,
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
@@ -1158,12 +1158,13 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     social: { get: () => playFeat?.social ?? null, configurable: true, enumerable: true },
   })
 
-  // 13b. Boot P0 Honest 'Ready Before Camera Handoff' gate (#1611):
+  // 13b. Boot P0 Honest 'Ready Before Camera Handoff' gate (#1611, #3286):
   const bootGateHandle = wireTier2BootGate({
     ctx, bootGen, honestBoot, phone, stageWorkbench, query, off, introAsked, arrivalAsked,
     garagesWanted, far, joined, getArrivalGoalCells: () => arrivalGoalCells,
     getHandoffRequested: () => handoffRequested, finishLoadingWithGate, huskWarmPromise,
-    moverBridge, mapNav, streetKept, localUi, playFeat,
+    moverBridge, mapNav, streetKept, localUi, playFeat, avatar, folk,
+    getSoloSimTime: () => frameLoop.soloSimTime,
   })
   bootGate = bootGateHandle.bootGate
   const spawnRadiusM = bootGateHandle.spawnRadiusM

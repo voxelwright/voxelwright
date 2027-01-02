@@ -66,12 +66,16 @@ export { GI_PROBE_CONE_TAN, GI_PROBE_HEIGHT, GI_PROBE_FACES, CHAR_SHADOW_WGSL, C
 export const PHONE_MAX_CHAR_TEX = 512
 /** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
 export const PHONE_MAX_CHAR_MODELS = 8
+/** Uncompressed GPU buffer+texture budget (bytes) for cached phone character models, keeping total character VRAM <= 35 MB even with a pinned animated backup (#544, #3286). */
+const PHONE_MAX_CHAR_VRAM_BYTES = 32 * 1024 * 1024
 /** Frames a character model must be un-drawn before idle LRU eviction on phone (~1 s at 60 fps). */
 const IDLE_EVICT_FRAMES = 60
 /** Frames an evicted resident skin waits before reloading, avoiding boundary reload/evict thrash (#544). */
 const EVICT_COOLDOWN_FRAMES = 300
 /** Frames a body someone at a page chose (`Person.avatar`) is kept after they were last in sight (~20 s): looking back at a friend finds them in it (#2447). */
 const CHOSEN_KEPT_FRAMES = 1200
+/** Default pack fetch + body-read timeout (ms) on both phone and desktop so a hung fetch cannot stall `loading.size === 0` or the phone upload slot forever (#3252, #3286). */
+export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = 60_000
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 96
@@ -511,6 +515,7 @@ interface GpuCharacterModel {
   readonly materials: GpuMaterial[]
   readonly uploadMs: number
   readonly bytes: number
+  readonly gpuBytes: number
 }
 
 interface QueuedDraw {
@@ -528,7 +533,7 @@ interface QueuedDraw {
 }
 
 const NO_TAKES = {}
-import { SELF_LIT_FLOATS, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+import { SELF_LIT_FLOATS, type CharacterLoadOptions, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -1106,6 +1111,8 @@ export function createCharacterRenderer(
   const maxTexSide = () => rendererOpts?.maxTextureSide ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_TEX : Infinity)
 
   let playerAvatarId: string | null = null
+  let backupAvatarId: string | null = null
+  let fetchTimeoutMs = DEFAULT_CHAR_FETCH_TIMEOUT_MS
   let playerEquip = 0
   let npcDefaultId: string | null = null
   let ownSeed = NaN
@@ -1605,18 +1612,25 @@ export function createCharacterRenderer(
   }
 
   function isPinnedModel(id: string, protectId?: string): boolean {
-    if (id === protectId || id === playerAvatarId || id === npcDefaultId) return true
+    if (id === protectId || id === playerAvatarId || id === backupAvatarId || id === npcDefaultId) return true
     if (donorSlugs().includes(id)) return true
     for (const assigned of npcMap.values()) if (assigned === id) return true
     return frameNo - (chosen.get(id) ?? -Infinity) < CHOSEN_KEPT_FRAMES
   }
 
-  /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` (phones, #544). */
+  /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` or phone VRAM budget (#544, #3286). */
   function evictIdleModels(protectId?: string): void {
     const cap = maxModelsCap()
-    if (!Number.isFinite(cap) || models.size <= cap) return
+    if (!Number.isFinite(cap)) return
+    const vramCap = PHONE_MAX_CHAR_VRAM_BYTES
+    const totalGpuBytes = (): number => {
+      let sum = 0
+      for (const m of models.values()) sum += m.gpuBytes
+      return sum
+    }
+    if (models.size <= cap && totalGpuBytes() <= vramCap) return
     const hardOver = protectId !== undefined && models.size > cap + 2
-    while (models.size > cap) {
+    while (models.size > cap || totalGpuBytes() > vramCap) {
       let victim: GpuCharacterModel | null = null
       for (const m of models.values()) {
         if (isPinnedModel(m.id, protectId)) continue
@@ -1709,6 +1723,7 @@ export function createCharacterRenderer(
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
+    let uploadedTexBytes = 0
     const imgViews = new Map<string, GPUTextureView>()
     const textures: GPUTexture[] = []
     let scopeOpen = false
@@ -1733,6 +1748,9 @@ export function createCharacterRenderer(
         const dec = await mipPicture({ bytes: img.bytes, mimeType: img.mimeType, maxSide: side })
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
+          for (let lvl = 0; lvl < dec.bitmaps.length; lvl++) {
+            uploadedTexBytes += Math.max(1, dec.width >> lvl) * Math.max(1, dec.height >> lvl) * 4
+          }
           createdTextures.push(tex)
           textures.push(tex)
           imgViews.set(key, tex.createView())
@@ -1859,6 +1877,7 @@ export function createCharacterRenderer(
       }
     }
 
+    const uploadedBufBytes = createdBuffers.reduce((sum, b) => sum + (b.size ?? 0), 0)
     const slimAsset = shedUploadedCpuBuffers(asset, keepSource)
     const loaded: GpuCharacterModel = {
       id,
@@ -1880,6 +1899,7 @@ export function createCharacterRenderer(
       materials,
       uploadMs: Math.round(performance.now() - t0),
       bytes,
+      gpuBytes: uploadedBufBytes + uploadedTexBytes,
       borrowFor: 0,
       needsActions: false,
       borrowKeys: [],
@@ -2028,39 +2048,82 @@ export function createCharacterRenderer(
     } finally { model.supplement = undefined }
   }
 
-  async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
+  async function load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo> {
     const { id, url } = resolveCharacterUrl(nameOrUrl)
     const force = Boolean(opts?.force) || /[?&]v=/.test(url)
+    const waitSignals: AbortSignal[] = []
+    if (opts?.signal) waitSignals.push(opts.signal)
+    let timeoutCtrl: AbortController | null = null
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+    const explicitTimeoutMs = opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : fetchTimeoutMs !== DEFAULT_CHAR_FETCH_TIMEOUT_MS
+        ? fetchTimeoutMs
+        : null
+    if (explicitTimeoutMs !== null) {
+      timeoutCtrl = new AbortController()
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null
+        timeoutCtrl?.abort(new DOMException(`character fetch timed out after ${explicitTimeoutMs} ms: ${url}`, 'TimeoutError'))
+      }, explicitTimeoutMs)
+      waitSignals.push(timeoutCtrl.signal)
+    }
+    const waitSignal = waitSignals.length === 0 ? undefined : waitSignals.length === 1 ? waitSignals[0] : AbortSignal.any(waitSignals)
+    const clearTimer = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle)
+        timeoutHandle = null
+      }
+    }
+
     if (!force) {
       const cached = models.get(id)
-      if (cached) return modelInfo(cached)
+      if (cached) { clearTimer(); return modelInfo(cached) }
       const inflight = loading.get(id)
-      if (inflight) return inflight
+      if (inflight) {
+        if (!waitSignal) { clearTimer(); return inflight }
+        return new Promise<CharacterModelInfo>((resolve, reject) => {
+          if (waitSignal.aborted) { clearTimer(); reject(waitSignal.reason); return }
+          const onAbort = () => { clearTimer(); reject(waitSignal.reason) }
+          waitSignal.addEventListener('abort', onAbort, { once: true })
+          inflight.then(
+            (val) => { waitSignal.removeEventListener('abort', onAbort); clearTimer(); resolve(val) },
+            (err) => { waitSignal.removeEventListener('abort', onAbort); clearTimer(); reject(err) },
+          )
+        })
+      }
     }
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
+
     let job!: Promise<CharacterModelInfo>
     job = withPhoneCharLoadSlot(async () => {
-      try {
-        if (!force) {
-          const cached = models.get(id)
-          if (cached) return modelInfo(cached)
-        }
-        // The phone has one slot for all bodies. Bound the fetch through
-        // arrayBuffer() so a stalled response cannot keep the slot forever.
-        const signal = DEVICE === 'phone' ? AbortSignal.timeout(60_000) : undefined
-        const res = await fetch(fetchUrl, { signal, cache: force ? 'no-store' : 'default' })
-        if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
-        const buf = await res.arrayBuffer()
-        const asset = parseCharacterAuto(buf, { name: id, source: url })
-        const byteLength = buf.byteLength
-        releaseBuffer(buf)
-        return await uploadAsset(id, asset, byteLength)
-      } catch (e) {
-        lastError = e instanceof Error ? e.message : String(e)
-        throw e
-      } finally {
-        if (loading.get(id) === job) loading.delete(id)
+      if (!force) {
+        const cached = models.get(id)
+        if (cached) return modelInfo(cached)
       }
+      const fetchSignals: AbortSignal[] = [...waitSignals]
+      if (!timeoutCtrl && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        // Bound every pack fetch through arrayBuffer() on both phone and desktop so a stalled response
+        // cannot hold the phone upload slot or permanently block `loading.size === 0` resident claims (#3252, #3286).
+        fetchSignals.push(AbortSignal.timeout(DEFAULT_CHAR_FETCH_TIMEOUT_MS))
+      }
+      const fetchSignal = fetchSignals.length === 0 ? undefined : fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+      const res = await fetch(fetchUrl, { signal: fetchSignal, cache: force ? 'no-store' : 'default' })
+      if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
+      const buf = await res.arrayBuffer()
+      const asset = parseCharacterAuto(buf, { name: id, source: url })
+      const byteLength = buf.byteLength
+      releaseBuffer(buf)
+      const uploaded = await uploadAsset(id, asset, byteLength)
+      failedDonors.delete(id)
+      return uploaded
+    }, waitSignal).catch((e: unknown) => {
+      if (donorSlugs().includes(id)) failedDonors.add(id)
+      lastError = e instanceof Error ? e.message : String(e)
+      throw e
+    }).finally(() => {
+      clearTimer()
+      if (loading.get(id) === job) loading.delete(id)
     })
     loading.set(id, job)
     return job
@@ -2149,8 +2212,20 @@ export function createCharacterRenderer(
     return p.avatar && defaultBody() ? SF_PLAYER_SKIN : null
   }
 
+  function preferredAvatarFor(p: Person): string | null {
+    if (!p.avatar) {
+      if (p.own) return playerAvatarId
+      const assigned = npcMap.get(p.seed)
+      if (assigned) return assigned
+      if (npcDefaultId) return npcDefaultId
+    }
+    if (p.avatar) return p.avatar
+    return sfAvatar(p) ?? null
+  }
+
   return {
     avatarFor,
+    preferredAvatarFor,
     load,
     loadBuffer,
     async setPlayerAvatar(nameOrUrl, opts) {
@@ -2169,6 +2244,12 @@ export function createCharacterRenderer(
       const m = models.get(id)
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
+    },
+    setBackupAvatar(avatarId) {
+      backupAvatarId = avatarId ? resolveCharacterUrl(avatarId).id : null
+    },
+    setFetchTimeoutMs(ms) {
+      if (Number.isFinite(ms) && ms > 0) fetchTimeoutMs = ms
     },
     playerTreads: () => playerInst?.matched && frameNo - playerDrawn <= 1 ? playerInst.treads : NaN,
     playerTakes() {
@@ -2737,6 +2818,7 @@ export function createCharacterRenderer(
         destroyModel(m)
         models.delete(id)
         if (playerAvatarId === id) playerAvatarId = null
+        if (backupAvatarId === id) backupAvatarId = null
         if (npcDefaultId === id) npcDefaultId = null
         for (const [seed, aid] of npcMap) if (aid === id) npcMap.delete(seed)
         for (const [seed, ai] of animInstances) if (ai.asset === m.asset) animInstances.delete(seed)
@@ -2747,6 +2829,7 @@ export function createCharacterRenderer(
         npcMap.clear()
         evictedUntil.clear()
         playerAvatarId = null
+        backupAvatarId = null
         npcDefaultId = null
       }
     },
@@ -2759,6 +2842,7 @@ export function createCharacterRenderer(
       npcClips.clear()
       evictedUntil.clear()
       playerAvatarId = null
+      backupAvatarId = null
       npcDefaultId = null
       worldGroupCache = null
       shadowGroupCache = null

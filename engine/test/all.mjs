@@ -744,6 +744,7 @@ const ALL_CHECKS = [
   ['mover-memory-soak', 'node', ['test/mover-memory-soak.mjs'], false],
   ['wasm-core-memory-soak', 'node', ['test/wasm-core-memory-soak.mjs'], false],
   ['phone-streaming-lifecycle', 'node', ['--expose-gc', '../games/voxels-world/test/phone-streaming-lifecycle.mjs'], false],
+  ['initial-character-preload', 'node', ['../games/voxels-world/test/initial-character-preload.ts'], false, here, { noCore: true }],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['../kits/test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['../kits/test/hitch-fixes-node.mjs'], false],

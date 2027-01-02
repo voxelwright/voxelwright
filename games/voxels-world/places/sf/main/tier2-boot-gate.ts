@@ -1,11 +1,14 @@
 // Boot P0 Honest 'Ready Before Camera Handoff' gate wiring extracted from `tier2.ts` (#1611, #1883).
+import type { AvatarController } from '../../../../../engine/page/avatar-api.ts'
 import { STREAM, warm } from '../../../../../engine/page/bay.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import type { People } from '../../../../../engine/page/people.ts'
 import { isWebKit } from '../../../../../engine/page/pipeline-registry.ts'
 import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
+import { collectPeopleFromProviders } from '../../../../../kits/characters/initial-preload.ts'
 import { highwayTest } from '../intro/opening.ts'
 import { createBootGate, DEFAULT_HIDDEN_WARMUP_FRAMES, DEFAULT_SPAWN_RADIUS_M, type BootGateController, type ShaderWarmupProvider } from './boot-gate.ts'
 import { hasSupportedIntroScript } from './boot.ts'
@@ -39,6 +42,9 @@ export interface Tier2BootGateDeps {
   readonly streetKept: StreetKeptController
   readonly localUi: LocalRealmUiController | null
   readonly playFeat: PlayFeaturesController | null
+  readonly avatar: AvatarController
+  readonly folk: People
+  readonly getSoloSimTime: () => number
 }
 
 export interface Tier2BootGateHandle {
@@ -51,7 +57,7 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
   const {
     ctx, bootGen, honestBoot, phone, stageWorkbench, query, off, introAsked, arrivalAsked,
     garagesWanted, far, joined, getArrivalGoalCells, getHandoffRequested, finishLoadingWithGate,
-    huskWarmPromise, moverBridge, mapNav, streetKept, localUi, playFeat,
+    huskWarmPromise, moverBridge, mapNav, streetKept, localUi, playFeat, avatar, folk, getSoloSimTime,
   } = deps
   const { gpu: gpuSvc, camera: camSvc, compat } = ctx.services
   const deviceLoss = gpuSvc.deviceLoss!
@@ -120,6 +126,23 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
     ensureStreetReady: (x, z) => streetKept.ensureStreetReady(x, z),
     ensureKeptCars: LOCAL?.kept?.length && !far
       ? () => streetKept.ensureKeptReady()
+      : undefined,
+    ensureCharactersReady: !stageWorkbench && avatar.ensureInitialReady
+      ? () => avatar.ensureInitialReady!({
+          timeoutMs: phone ? 30_000 : 20_000,
+          collectNearbyPeople: () => {
+            const baseView = camera.view()
+            const center = getSpawnCenterCells()
+            const spawnView = camera.ahead
+              ? { ...baseView, eye: [center[0], center[1], center[2]] as const }
+              : baseView
+            return {
+              people: collectPeopleFromProviders(folk.from, spawnView, getSoloSimTime()),
+              eye: spawnView.eye,
+              forward: spawnView.forward,
+            }
+          },
+        })
       : undefined,
     awaitUiReady: () => localUi ? localUi.uiReady : Promise.resolve({ realmUi: false, playHud: false }),
     soundEnabled: pipelines.soundEnabled,

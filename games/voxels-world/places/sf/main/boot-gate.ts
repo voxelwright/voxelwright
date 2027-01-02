@@ -18,6 +18,7 @@
 //
 // Keeps shader/warmup hooks clean and modular (`ShaderWarmupProvider`) so `#1610` (`pipeline-registry.ts`) can plug
 // directly into the same `'boot'` + `'first5m'` gate without merge churn.
+import type { InitialPreloadStatus } from '../../../../../engine/page/avatar-api.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { headway, STALL_MS } from './behind-loader.ts'
@@ -97,6 +98,17 @@ export interface BootGateSnapshot {
     readonly heroWarmReady: boolean
     readonly keptReady: boolean
   }
+  readonly characters: {
+    readonly ready: boolean
+    readonly playerReady: boolean
+    readonly backupReady: boolean
+    readonly nearbyReady: boolean
+    readonly usedBackupForPlayer: boolean
+    readonly rosterFallback: boolean
+    readonly playerAvatar: string | null
+    readonly backupAvatar: string | null
+    readonly preloadedNearby: readonly string[]
+  }
   readonly uiAudio: {
     readonly playHudReady: boolean
     readonly realmUiReady: boolean
@@ -149,6 +161,8 @@ export interface BootGateDeps {
   readonly ensureHeroWarm?: () => Promise<boolean>
   /** Optional kept/spawn cars placement readiness. */
   readonly ensureKeptCars?: () => Promise<boolean>
+  /** Optional initial character preload readiness (player, pinned animated backup, nearby pedestrians, #3286). */
+  readonly ensureCharactersReady?: () => Promise<InitialPreloadStatus | boolean>
   /** Awaits `realm-ui` and `play-hud` mounting. */
   readonly awaitUiReady: () => Promise<{ readonly realmUi: boolean; readonly playHud: boolean }>
   /** Whether audio is enabled (`query.get('sound') !== '0'`). */
@@ -317,6 +331,16 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   let heroWarmReady = !deps.enabled
   let keptReady = !deps.enabled
 
+  let charactersReady = !deps.enabled || !deps.ensureCharactersReady
+  let charPlayerReady = charactersReady
+  let charBackupReady = charactersReady
+  let charNearbyReady = charactersReady
+  let charUsedBackup = false
+  let charRosterFallback = false
+  let charPlayerAvatar: string | null = null
+  let charBackupAvatar: string | null = null
+  let charPreloadedNearby: readonly string[] = []
+
   let playHudReady = !deps.enabled
   let realmUiReady = !deps.enabled
   let audioReady = !deps.enabled || !deps.soundEnabled
@@ -411,6 +435,17 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         heroWarmReady,
         keptReady,
       },
+      characters: {
+        ready: charactersReady,
+        playerReady: charPlayerReady,
+        backupReady: charBackupReady,
+        nearbyReady: charNearbyReady,
+        usedBackupForPlayer: charUsedBackup,
+        rosterFallback: charRosterFallback,
+        playerAvatar: charPlayerAvatar,
+        backupAvatar: charBackupAvatar,
+        preloadedNearby: charPreloadedNearby.slice(),
+      },
       uiAudio: {
         playHudReady,
         realmUiReady,
@@ -456,6 +491,15 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
     streetReady = false
     heroWarmReady = false
     keptReady = false
+    charactersReady = !deps.ensureCharactersReady
+    charPlayerReady = charactersReady
+    charBackupReady = charactersReady
+    charNearbyReady = charactersReady
+    charUsedBackup = false
+    charRosterFallback = false
+    charPlayerAvatar = null
+    charBackupAvatar = null
+    charPreloadedNearby = []
     playHudReady = false
     realmUiReady = false
     audioReady = !deps.soundEnabled
@@ -844,27 +888,86 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         return snap
       }
 
-      // ── Stage 2: Fleet Meshes (plus UI & Audio init) ────────────────────────
-      const needStage2 = !onlyFailed || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
+      // ── Stage 2: Fleet Meshes, Initial Characters, UI & Audio ───────────────
+      const startCharacters = (): Promise<boolean> => {
+        if (!deps.ensureCharactersReady) {
+          charactersReady = true
+          charPlayerReady = true
+          charBackupReady = true
+          charNearbyReady = true
+          return Promise.resolve(true)
+        }
+        clearNote('characters')
+        return settleWithTimeout(() => deps.ensureCharactersReady!(), stageTimeoutMs).then((res) => {
+          if (myAttempt !== attempt) return false
+          if (res.status === 'ok') {
+            const val = res.value
+            if (typeof val === 'boolean') {
+              charactersReady = val
+              charPlayerReady = val
+              charBackupReady = val
+              charNearbyReady = val
+              if (!val) recordFailure('characters', 'fleet-meshes', 'optional', 'false', 'characters returned false')
+              return val
+            }
+            charactersReady = val.ready
+            charPlayerReady = val.playerReady
+            charBackupReady = val.backupReady
+            charNearbyReady = val.nearbyReady
+            charUsedBackup = val.usedBackupForPlayer
+            charRosterFallback = val.rosterFallback
+            charPlayerAvatar = val.playerAvatar
+            charBackupAvatar = val.backupAvatar
+            charPreloadedNearby = val.preloadedNearby.slice()
+            if (!val.ready) {
+              const missing = [
+                !val.playerReady ? 'player' : null,
+                !val.backupReady ? 'backup' : null,
+                !val.nearbyReady ? 'nearby-pedestrians' : null,
+              ].filter(Boolean).join(', ')
+              recordFailure(
+                'characters',
+                'fleet-meshes',
+                'optional',
+                val.timedOut ? 'timeout' : 'false',
+                `initial character preload incomplete (${missing || 'unknown'})`,
+              )
+            }
+            return val.ready
+          }
+          charactersReady = false
+          const msg = formatSettleFailure('characters', res)
+          recordFailure('characters', 'fleet-meshes', 'optional', res.status, msg)
+          return false
+        })
+      }
+
+      const needStage2 = !onlyFailed || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !charactersReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
       if (!deps.isStopped?.() && needStage2) {
         stage = 'fleet-meshes'
         deps.loader.stageProgress('fleet', 0, 'Loading vehicles', stageTimeoutMs)
+        // Phase 1 character preload (player, backup, manifest) already started in parallel at boot; wait on `streetP`
+        // so Phase 2 also samples and preloads the exact nearby pedestrians spawned around the final spawn view (#3286).
+        const charactersP = charactersReady ? Promise.resolve(true) : streetP.then(() => startCharacters())
         const fleetItems = [
-          () => (huskWarmReady ? 0.35 : 0),
-          () => (streetReady ? 0.25 : 0),
-          () => (heroWarmReady ? 0.15 : 0),
+          () => (huskWarmReady ? 0.30 : 0),
+          () => (streetReady ? 0.22 : 0),
+          () => (heroWarmReady ? 0.12 : 0),
           () => (keptReady ? 0.05 : 0),
-          () => (realmUiReady && playHudReady ? 0.12 : 0),
-          () => (audioReady ? 0.08 : 0),
+          () => (charactersReady ? 0.15 : 0),
+          () => (realmUiReady && playHudReady ? 0.10 : 0),
+          () => (audioReady ? 0.06 : 0),
         ]
         const reportFleet = () => {
           let sum = 0
           for (let i = 0; i < fleetItems.length; i++) sum += fleetItems[i]()
           const detail = !huskWarmReady || !heroWarmReady || !keptReady ? 'Loading vehicles'
-            : !streetReady ? 'Preparing traffic' : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
+            : !streetReady ? 'Preparing traffic'
+            : !charactersReady ? 'Loading characters'
+            : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
           deps.loader.stageProgress('fleet', Math.min(0.99, sum), detail)
         }
-        const stage2All = Promise.all([huskWarmP, streetP, heroWarmP, keptP, uiP, audioP])
+        const stage2All = Promise.all([huskWarmP, streetP, heroWarmP, keptP, charactersP, uiP, audioP])
         let stage2Settled = false
         void stage2All.finally(() => { stage2Settled = true })
         while (!stage2Settled && !deps.isStopped?.()) {
