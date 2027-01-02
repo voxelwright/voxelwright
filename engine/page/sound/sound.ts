@@ -31,7 +31,7 @@ export interface Play {
   pitch?: number
   /** Seconds held, for what is held. */
   dur?: number
-  /** Seconds at the end of `dur` over which a recording dies away, evenly in dB (left out, it is let go in 0.04). */
+  /** Seconds at the end of a recording (`dur`, or its own end if that comes first) over which it dies away, evenly in dB. Left out, what `dur` cuts is let go in 0.04. */
   fade?: number
   /** Seconds from now. */
   after?: number
