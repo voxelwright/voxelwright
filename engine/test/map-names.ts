@@ -113,7 +113,7 @@ const open = (places: MapPlace[], more: Partial<MapSystemOptions> = {}) => {
   const name = (n: string): Box => { const b = drawn.names.get(n); assert.ok(b, `the name "${n}" is drawn`); return [...b] as Box }
   /** The search results with a ring of light round them: those pointed at. */
   const lit = () => drawn.arcs.filter((a) => a.r === 19 || a.r === 20).map(({ x, y }) => ({ x, y }))
-  return { map, stage, drawn, settle, begin, send, press, hover, picks, name, lit }
+  return { map, wm, stage, drawn, settle, begin, send, press, hover, picks, name, lit }
 }
 const mid = (b: Box) => (b[1] + b[3]) / 2
 type Map_ = ReturnType<typeof open>
@@ -212,6 +212,8 @@ test('a finger picks a name, with room round it; a drag, a pinch, a turn and a p
   assert.equal(m.picks(x, y, 'touch'), p.name)
   assert.equal(m.picks(x, b[3] + 5, 'touch'), p.name, 'a little below it too')
   assert.equal(m.picks(x, b[3] + 5), null, 'where a mouse is on empty map')
+  // (The distance is written out: with more room than this round each name, a phone's map has too few free points.)
+  assert.equal(m.picks(x, b[3] + 9.5, 'touch'), null, '9.5 px below it is empty map')
   assert.equal(m.picks(x, b[3] + 20, 'touch'), null)
   for (const type of ['mouse', 'touch'] as const) {
     m.send('pointerdown', { x, y, type }); m.send('pointermove', { x: x + 12, y, type }); m.send('pointermove', { x, y, type }); m.send('pointerup', { x, y, type })
@@ -240,6 +242,24 @@ test('the tag over the chosen place is its name: a press on it does not move the
   assert.equal(m.hover(...foot), 'A spot of mine · Click to clear')
   m.press(...foot)
   assert.equal(m.map.destination, null)
+})
+
+test('the pin of a free point is pressed before a name behind it, all over the pin', async () => {
+  const m = await shown([], { markers: () => [GARAGE] }), at = m.name(GARAGE.name), x0 = (at[0] + at[2]) / 2, y0 = mid(at)
+  // Set down so that the head of its pin, 18 px over the spot, is on the middle of the garage's name.
+  const [x, z] = [(x0 - W / 2) * M, (y0 + 18 - H / 2) * M]
+  for (const [dx, dy] of [[0, 0], [-7, 0], [7, 0], [0, -6], [0, 5]]) {
+    m.map.setDestination(x, z, 'A spot of mine'); m.settle()
+    const tag = m.name([...m.drawn.names.keys()].find((t) => t.startsWith('A spot of mine'))!), b = m.name(GARAGE.name), px = (tag[0] + tag[2]) / 2 + dx, py = tag[1] + 56 - 18 + dy
+    assert.ok(px > b[0] && px < b[2] && py > b[1] && py < b[3], `${dx}, ${dy} from the middle of the pin is on the name too`)
+    assert.equal(m.hover(px, py), 'A spot of mine · Click to clear')
+    m.press(px, py)
+    assert.equal(m.map.destination, null, `a press ${dx}, ${dy} from the middle of the pin lets go of it`)
+  }
+  m.map.setDestination(x, z, 'A spot of mine'); m.settle()
+  const b = m.name(GARAGE.name)
+  m.press(b[2] - 3, mid(b))
+  assert.equal(m.map.destination?.name, GARAGE.name, 'the rest of the name is still the garage\'s')
 })
 
 test('a name picks the place to start from too', async () => {
@@ -280,7 +300,7 @@ test('a near miss is the nearest edge\'s, a pin\'s or a name\'s alike; the kind 
 })
 
 /** The same look again and again with the pointer held still: what it says, and where the names are. */
-const again = (m: Map_, x: number, y: number) => Array.from({ length: 5 }, () => [m.hover(x, y), m.lit(), ...m.drawn.names].flat().join(' '))
+const again = (m: Map_, x: number, y: number) => Array.from({ length: 5 }, () => JSON.stringify([m.hover(x, y), m.lit(), ...m.drawn.names]))
 
 test('pointing at the same spot by a park says the same each time', async () => {
   const park = PLACES[2], m = await shown([park, place('South Hall', park.x, park.z + 35 * M)]), still = m.name(park.name), px = W / 2 + park.x / M, py = H / 2 + park.z / M
@@ -327,6 +347,25 @@ test('a press on a search result or a badge of several does what the hover lit',
     seen.add(did)
   }
   assert.deepEqual([...seen].sort(), ['alone', 'badge', 'free'])
+})
+
+test('a search cleared or typed over leaves none of its results to press or point at', async () => {
+  const ways: [string, (m: Map_) => void][] = [
+    ['cleared', (m) => m.wm.querySelector('.wm-search-clear').fire('click', {})],
+    ['typed over', (m) => { const box = m.wm.querySelector('.wm-search-input'); box.value = 'Alph'; box.fire('input', {}) }],
+  ]
+  for (const [way, change] of ways) for (const which of ['alone', 'badge'] as const) {
+    const all = await found(), { m } = all, { x, y } = all[which]
+    change(m)
+    m.press(x, y)
+    const d = m.map.destination
+    assert.ok(d, `${way}: a press where the ${which} was sets a free point`)
+    assert.ok(!SHOPS.some((k) => k.x === d.x && k.z === d.z), `${way}: and not a result that is gone (${d.name})`)
+    const other = await found(), spot = other[which]
+    change(other.m)
+    assert.doesNotMatch(other.m.hover(spot.x, spot.y), /Alpha/, `${way}: nor does a hover name it`)
+    assert.deepEqual(other.m.lit(), [], `${way}: or light it`)
+  }
 })
 
 test('opened again at once, started over or searched, the map has nothing left of the view before', async () => {

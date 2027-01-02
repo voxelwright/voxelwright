@@ -6,7 +6,7 @@ import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
 import type { MapPlace } from "../nav-data.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
-import { PIN_REACH, type PickBox } from "./pick.ts"
+import { PIN_REACH, type MapTarget, type PickBox } from "./pick.ts"
 import { clamp, drawMarkers, rayOnRoundedRect, wrapAngle } from "./helpers.ts"
 import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, PASSIVE_MARK, placeNames, type Box, type Keep, type Named } from "./people.ts"
 import type { MapShared } from "./state.ts"
@@ -892,12 +892,11 @@ export function createMapOverlays(s: MapShared) {
         ctx.textBaseline = 'middle'
         ctx.fillText(tag, 0, -44.2)
         ctx.restore()
-        const top = dy + bounce - 56
-        s.drawn.push({
-          target: chosenPlace ? { kind: 'place', place: chosenPlace } : { kind: 'chosen' },
-          pin: chosenPlace || s.entrySession ? null : { x: dx, y: dy, r: 0, reach: 18 },
-          name: [dx - tw * 0.5, top, dx + tw * 0.5, top + 23],
-        })
+        const foot = dy + bounce, top = foot - 56, own = !chosenPlace && !s.entrySession
+        const target: MapTarget = chosenPlace ? { kind: 'place', place: chosenPlace } : { kind: 'chosen' }
+        // (The pin of a free point is a drop: its head, and its point, which is a circle of its own here.)
+        s.drawn.push({ target, pin: own ? { x: dx, y: foot - 18, r: 10.5, reach: 18 } : null, name: [dx - tw * 0.5, top, dx + tw * 0.5, top + 23] })
+        if (own) s.drawn.push({ target, pin: { x: dx, y: foot - 4, r: 5, reach: 18 }, name: null })
       }
     }
 
