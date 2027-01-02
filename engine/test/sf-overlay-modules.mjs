@@ -2,7 +2,8 @@
 // the engine's root (#1430) it answered 404, street.ts failed to load, and every check through it ran a realm with no
 // street life and a line in the console. Run with node --test engine/test/sf-overlay-modules.mjs.
 // The last tests hold sf/index.html to the checkout's live page: served verbatim from --dist, every overlay playtest
-// ran that build's old HTML and inline CSS under new modules (#1924).
+// ran that build's old HTML and inline CSS under new modules (#1924). So are the characters and weapons, and what the
+// realm's record says of them: over an older build a session had no player and no residents (#3004).
 import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -197,4 +198,97 @@ test('the build and the overlay share one assembly of sf/index.html', async () =
   const after = assembleSfPage(template, { title: realm.name, mainScriptHref, preloads, eggMedia: true, loader, placeManifest: placeManifestTag, realmJson: scriptJson(realm) })
   assert.equal(after, before)
   assert.equal(assembleSfPage(template, { ...sfPageParts(after), mainScriptHref }), after, 'the parts read back make the same page')
+})
+
+/** The realm's record in a page, as its text and as the page reads it. */
+const realmOf = (html) => {
+  const text = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(html)[1]
+  return { text, realm: JSON.parse(text) }
+}
+const STALE = built(readFileSync(join(engine, 'page/index.html'), 'utf8'))
+
+test('characters and weapons are the checkout\'s over a build from before them', async (t) => {
+  const root = scratch(t, { 'dist/sf/index.html': STALE })
+  const site = await overlay(join(root, 'dist'), engine, { allowMissingWasm: true })
+  t.after(() => site.stop())
+  for (const [rel, type] of [
+    ['characters/manifest.json', 'application/json'],
+    ['characters/player-one.chr', 'application/octet-stream'],
+    ['characters/player.mot', 'application/octet-stream'],
+    ['weapons/manifest.json', 'application/json'],
+    ['weapons/sixSeven.glb', 'model/gltf-binary'],
+  ]) {
+    const res = await fetch(`${site.url}/${rel}`)
+    assert.equal(res.status, 200, rel)
+    assert.equal(res.headers.get('content-type'), type, rel)
+    assert.equal(res.headers.get('cache-control'), 'no-store', rel)
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(readFileSync(join(engine, 'sf', rel))), `${rel} body mismatch`)
+    assert.ok(site.served.code.has(rel), `${rel} is counted as the checkout's`)
+  }
+  for (const rel of ['characters/clip-sources.json', 'weapons/normalize_weapon.py', 'weapons/silhouettes.ts']) {
+    assert.ok(existsSync(join(engine, 'sf', rel)), `${rel} moved: pick another file the build does not ship`)
+    assert.equal((await fetch(`${site.url}/${rel}`)).status, 404, rel)
+  }
+  const { text, realm } = realmOf(await (await fetch(`${site.url}/sf/index.html`)).text())
+  assert.equal(realm.residentSkins, true)
+  assert.equal(realm.playerAvatar, 'player-one')
+  assert.equal(realm.note, '</script> $& $1', 'the rest of the record is the build\'s')
+  assert.ok(text.includes('\\u003c/script>'), 'nothing in the record can close its tag')
+})
+
+test('the realm\'s character flags follow the packs the checkout has', async (t) => {
+  const residents = Array.from({ length: 15 }, (_, i) => `resident-${String(i + 1).padStart(2, '0')}-someone`), specialist = 'npc-s01-sfpd-patrol'
+  const manifest = JSON.stringify({ characters: [...residents, specialist, 'player-one'].map((name) => ({ name, file: `${name}.chr` })) })
+  const advertised = STALE.replace(REALM, () => escaped({ ...JSON.parse(REALM), playerAvatar: 'player-one' }))
+  const root = scratch(t, {
+    'dist/sf/index.html': advertised,
+    'engine/page/index.html': readFileSync(join(engine, 'page/index.html'), 'utf8'),
+    ...Object.fromEntries(residents.slice(1).map((name) => [`engine/sf/characters/${name}.chr`, 'chr'])),
+  })
+  const site = await overlay(join(root, 'dist'), join(root, 'engine'), { allowMissingWasm: true })
+  t.after(() => site.stop())
+  const characters = join(root, 'engine/sf/characters')
+  const flags = async () => {
+    const { realm } = realmOf(await (await fetch(`${site.url}/sf/index.html`)).text())
+    return [realm.residentSkins, realm.playerAvatar]
+  }
+  // No manifest: the record is the build's, byte for byte.
+  assert.equal(realmOf(await (await fetch(`${site.url}/sf/index.html`)).text()).text, realmOf(advertised).text)
+  // Each edit below shows on the next request.
+  writeFileSync(join(characters, 'manifest.json'), manifest)
+  assert.deepEqual(await flags(), [false, undefined], '14 of 15 residents, and a player neither side has')
+  writeFileSync(join(characters, `${specialist}.chr`), 'chr')
+  assert.deepEqual(await flags(), [true, undefined], 'a specialist is enough')
+  rmSync(join(characters, `${specialist}.chr`))
+  writeFileSync(join(characters, `${residents[0]}.chr`), 'chr')
+  assert.deepEqual(await flags(), [true, undefined], 'all 15 residents')
+  mkdirSync(join(root, 'dist/characters'))
+  writeFileSync(join(root, 'dist/characters/player-one.chr'), 'chr')
+  assert.deepEqual(await flags(), [true, 'player-one'], 'the build\'s own player is still served')
+  writeFileSync(join(root, 'dist/sf/index.html'), STALE)
+  assert.deepEqual(await flags(), [true, undefined], 'no player in the checkout, and a build that names none')
+  writeFileSync(join(characters, 'player-one.chr'), 'chr')
+  assert.deepEqual(await flags(), [true, 'player-one'], 'the checkout\'s player')
+})
+
+test('a realm record rewritten for other far tiles stays closed in its tag', async (t) => {
+  const root = scratch(t, {
+    'dist/sf/index.html': STALE,
+    'dist/sf/current.json': '{"release":"old","manifest":"releases/old/manifest.json"}',
+    'dist/sf/releases/old/manifest.json': '{}',
+    'engine/page/index.html': readFileSync(join(engine, 'page/index.html'), 'utf8'),
+  })
+  const site = await overlay(join(root, 'dist'), join(root, 'engine'), { allowMissingWasm: true, far: { listing: {} } })
+  t.after(() => site.stop())
+  assert.equal(realmOf(await (await fetch(`${site.url}/sf/index.html`)).text()).text, REALM)
+})
+
+test('an address that cannot be read is a 404, and the server stays up', async (t) => {
+  const root = scratch(t, { 'dist/sf/index.html': STALE })
+  const site = await overlay(join(root, 'dist'), engine, { allowMissingWasm: true })
+  t.after(() => site.stop())
+  for (const path of ['/%E0%A4%A', '//']) {
+    assert.equal((await fetch(site.url + path, { signal: AbortSignal.timeout(5000) })).status, 404, path)
+  }
+  assert.equal((await fetch(`${site.url}/sf/index.html`)).status, 200)
 })
