@@ -30,7 +30,11 @@ import { CORE_GAME_TOOLS, compactSessionSummary, compactSnapshotPayload, createM
 import { motionTools } from '../studio/motion.ts'
 import { perfTools } from '../studio/perf.ts'
 import { shaderTools } from '../studio/shader.ts'
-import { makeAssetWorkbenchExtension } from '../page/studio/workbench-ext.ts'
+import { paceExtension } from '../page/pace-probe.ts'
+import { createRaceTuner, raceTunerExtension } from '../page/race-tuner.ts'
+import { streamExtension } from '../page/stream-probe.ts'
+import { StudioExtensionRegistry } from '../page/studio/ext.ts'
+import { registerBuiltInExtensions } from '../page/studio/extensions.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
@@ -229,49 +233,124 @@ test('--changed follows a helper of the checks that was renamed to .ts (#2877)',
   assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
 })
 
-test('a rule of --changed, a workflow, a git hook and a shell script name files that are there (#2877)', () => {
-  // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
-  // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
-  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
-  const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+/** The environment without what a git hook sets for its checks: it would point git at the hook's repository, whatever `cwd` is. */
+const gitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX'].includes(name)))
+
+/**
+ * The files of a checkout, both lists only of what is on the disk: git still lists a file that was deleted and not staged.
+ * `tracked` is what a check reads and accuses. `present` is what a name may mean: a new file before its `git add` counts
+ * too, one that git ignores never does (#3004).
+ */
+function repoFiles(root = ROOT) {
+  const list = (...args) => {
+    const r = spawnSync('git', ['ls-files', '-z', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26, env: gitEnv() })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout.split('\0').filter((file) => file && !file.endsWith('/') && existsSync(join(root, file))) // `dir/` is a repository inside this one
+  }
+  const tracked = list('--cached')
+  return { tracked, present: [...new Set([...tracked, ...list('--others', '--exclude-standard')])] }
+}
+
+/** What the rules of --changed, the workflows, the git hooks and the shell scripts of a checkout name that is not there. */
+function goneNames(root, rules) {
+  const { tracked, present } = repoFiles(root), text = (file) => readFileSync(join(root, file), 'utf8')
+  const there = (name) => present.some((file) => file.endsWith(name)), gone = []
   /** Names of files on another machine that a script has to know by their old name: it removes them there. */
   const OLD = new Set(['services/deploy/play-server/install.sh: update.mjs'])
   /** Each name a pattern gives with its extension, by itself or in a group. */
   const named = (pattern) => [...pattern.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|/-]+)\)|([\w-]+))\.(m?js|ts)\b/g)].flatMap(([, group, one, ext]) => (group ?? one).split('|').map((name) => `${name}.${ext}`))
-  for (const [rule, what] of RULES) {
-    if (!files.some((file) => rule.test(file))) gone.push(`${what}: ${rule} matches no file`)
+  for (const [rule, what] of rules) {
+    if (!present.some((file) => rule.test(file))) gone.push(`${what}: ${rule} matches no file`)
     gone.push(...named(rule.source).filter((name) => !there(name)).map((name) => `${what}: ${name}`))
   }
-  for (const file of files.filter((name) => name.startsWith('.github/workflows/')))
-    gone.push(...named(read(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
-  for (const file of files.filter((name) => (name.endsWith('.sh') || name.startsWith('.githooks/')) && existsSync(join(ROOT, name))))
-    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`) && !OLD.has(`${file}: ${name}`)) gone.push(`${file}: ${name}`)
+  for (const file of tracked.filter((name) => name.startsWith('.github/workflows/')))
+    gone.push(...named(text(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
+  for (const file of tracked.filter((name) => name.endsWith('.sh') || name.startsWith('.githooks/')))
+    for (const [name] of text(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`) && !OLD.has(`${file}: ${name}`)) gone.push(`${file}: ${name}`)
   // `$here/pack.mjs` is the file beside the script, whatever else has that name.
-  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
-    for (const [, name] of read(file).matchAll(/\$here\/([\w/-]+\.(?:mjs|ts))\b/g)) if (!files.includes(join(dirname(file), name))) gone.push(`${file}: $here/${name}`)
-  assert.deepEqual(gone, [])
+  for (const file of tracked.filter((name) => name.endsWith('.sh')))
+    for (const [, name] of text(file).matchAll(/\$here\/([\w/-]+\.(?:mjs|ts))\b/g)) if (!present.includes(join(dirname(file), name))) gone.push(`${file}: $here/${name}`)
+  return gone
+}
+
+/** What the programs that a checkout gives to node as text import that is not there. */
+function goneImports(root) {
+  const { tracked, present } = repoFiles(root), gone = []
+  for (const file of tracked.filter((name) => /\.(mjs|ts|sh|yml|json)$/.test(name) && !/(^|\/)test\/|\.test\./.test(name)))
+    for (const [, name] of readFileSync(join(root, file), 'utf8').matchAll(/\bimport\(\s*\\?["'`]\.{1,2}\/([\w./-]+\.mjs)\\?["'`]/g)) if (!present.some((there) => `/${there}`.endsWith(`/${name.replace(/^(\.\.?\/)+/, '')}`))) gone.push(`${file}: ${name}`)
+  return gone
+}
+
+/** The paths built from pieces in a checkout that name a file by the name it had before it was renamed to .ts. */
+function goneJoins(root) {
+  const { tracked, present } = repoFiles(root), gone = []
+  const ends = (files) => new Set(files.flatMap((file) => file.split('/').map((_, at, parts) => parts.slice(at).join('/'))))
+  // Only a tracked .ts says that a file was renamed: a new one may have the name of a file that is made while it runs.
+  const there = ends(present), renamed = ends(tracked)
+  for (const file of tracked.filter((name) => /\.(m?js|ts)$/.test(name) && !name.startsWith('scripts/typescript/'))) {
+    for (const [, dirs, stem, ext] of readFileSync(join(root, file), 'utf8').matchAll(/((?:['"`][\w./-]+['"`], *)+)['"`]([\w./-]+)\.(m?js)['"`]/g)) {
+      const path = [...dirs.matchAll(/[\w./-]+/g)].map(([dir]) => dir.replace(/^(\.\.?(\/|$))+/, '')).filter(Boolean).concat(stem).join('/')
+      if (!there.has(`${path}.${ext}`) && renamed.has(`${path}.ts`)) gone.push(`${file}: ${path}.${ext}`)
+    }
+  }
+  return gone
+}
+
+test('a rule of --changed, a workflow, a git hook and a shell script name files that are there (#2877)', () => {
+  // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
+  // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
+  assert.deepEqual(goneNames(ROOT, RULES), [])
 })
 
 test('a program given to node as text imports a file that is there (#2877)', () => {
   // `node -e "import('./site.config.mjs')"` resolves from the folder it runs in, so no import check and no converter sees it.
-  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
-  const gone = []
-  for (const file of files.filter((name) => /\.(mjs|ts|sh|yml|json)$/.test(name) && !/(^|\/)test\/|\.test\./.test(name)))
-    for (const [, name] of read(file).matchAll(/\bimport\(\s*\\?["'`]\.{1,2}\/([\w./-]+\.mjs)\\?["'`]/g)) if (!files.some((there) => `/${there}`.endsWith(`/${name.replace(/^(\.\.?\/)+/, '')}`))) gone.push(`${file}: ${name}`)
-  assert.deepEqual(gone, [])
+  assert.deepEqual(goneImports(ROOT), [])
 })
 
 test('a path built from pieces names a file that is there, not one renamed to .ts (#2877)', () => {
   // A folder and a name given to `join` are no import: neither the type check nor a search for the whole path sees them.
-  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
-  const there = new Set(files.flatMap((file) => file.split('/').map((_, at, parts) => parts.slice(at).join('/')))), gone = []
-  for (const file of files.filter((name) => /\.(m?js|ts)$/.test(name) && !name.startsWith('scripts/typescript/'))) {
-    for (const [, dirs, stem, ext] of read(file).matchAll(/((?:['"`][\w./-]+['"`], *)+)['"`]([\w./-]+)\.(m?js)['"`]/g)) {
-      const path = [...dirs.matchAll(/[\w./-]+/g)].map(([dir]) => dir.replace(/^(\.\.?(\/|$))+/, '')).filter(Boolean).concat(stem).join('/')
-      if (!there.has(`${path}.${ext}`) && there.has(`${path}.ts`)) gone.push(`${file}: ${path}.${ext}`)
-    }
-  }
-  assert.deepEqual(gone, [])
+  assert.deepEqual(goneJoins(ROOT), [])
+})
+
+test('a new file counts as there before git add; a deleted one and an ignored one do not (#3004)', (t) => {
+  const repo = scratch(t)
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8', env: gitEnv() }); assert.equal(r.status, 0, r.stderr) }
+  const rules = ['kept', 'fresh', 'deleted', 'ignored'].map((name) => [new RegExp(`^engine\\/test\\/${name}\\.ts$`), name])
+  const gone = (name) => [`${name}: ${rules.find(([, what]) => what === name)[0]} matches no file`, `${name}: ${name}.ts`]
+  put(repo, '.gitignore', 'ignored.ts\nnode_modules/\n')
+  put(repo, 'engine/test/kept.ts', '')
+  put(repo, 'engine/test/deleted.ts', '')
+  put(repo, 'tools/run.sh', 'node engine/test/fresh.ts\nnode "$here/beside.ts"\nnode engine/test/deleted.ts\n')
+  put(repo, '.github/workflows/check.yml', 'run: node engine/test/fresh.ts\n')
+  put(repo, 'tools/program.sh', `node -e "import('./fresh-program.mjs')"\n`)
+  put(repo, 'joins.ts', "join(ROOT, 'engine', 'made.mjs'); join(ROOT, 'engine', 'renamed.mjs')\n")
+  put(repo, 'engine/renamed.ts', '')
+  git('init', '-q'); git('add', '.')
+  put(repo, 'engine/test/ignored.ts', '')
+  put(repo, 'node_modules/fresh.ts', '')
+  rmSync(join(repo, 'engine/test/deleted.ts')) // and not staged: git still lists it
+
+  // Before the new files are written, each name of them is missing. The copy in node_modules/ is not one of them.
+  const missing = ['.github/workflows/check.yml: fresh.ts', 'tools/run.sh: fresh.ts', 'tools/run.sh: beside.ts', 'tools/run.sh: $here/beside.ts', 'tools/program.sh: fresh-program.mjs']
+  const always = [...gone('deleted'), ...gone('ignored'), 'tools/run.sh: deleted.ts']
+  assert.deepEqual(goneNames(repo, rules).sort(), [...always, ...gone('fresh'), ...missing].sort())
+  assert.deepEqual(goneImports(repo), ['tools/program.sh: fresh-program.mjs'])
+
+  put(repo, 'engine/test/fresh.ts', '')
+  put(repo, 'tools/beside.ts', '')
+  put(repo, 'tools/fresh-program.mjs', '')
+  assert.deepEqual(goneNames(repo, rules).sort(), always.sort(), 'written and not added, they are there')
+  assert.deepEqual(goneImports(repo), [])
+
+  // A scratch file is not read, and is no proof that a file was renamed.
+  put(repo, 'scratch.sh', 'node no-such-file.ts\n')
+  put(repo, 'scratch.ts', "import('./no-such-file.mjs'); join(ROOT, 'engine', 'renamed.mjs')\n")
+  put(repo, 'engine/made.ts', '')
+  assert.deepEqual(goneNames(repo, rules).sort(), always.sort())
+  assert.deepEqual(goneImports(repo), [])
+  assert.deepEqual(goneJoins(repo), ['joins.ts: engine/renamed.mjs'])
+  git('add', 'engine/made.ts')
+  assert.deepEqual(goneJoins(repo), ['joins.ts: engine/made.mjs', 'joins.ts: engine/renamed.mjs'])
 })
 
 test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
@@ -2681,13 +2760,45 @@ function bareArrays(schema, path) {
   return [...bare, ...under.flatMap(([child, at]) => bareArrays(child, at))]
 }
 
+/** The files that give Studio extensions tools. `studioTools` has to register what each of them makes. */
+const TOOL_SOURCES = ['pace-probe', 'race-tuner', 'stream-probe', 'studio/characters-ext', 'studio/extensions', 'studio/workbench-ext'].map((name) => `engine/page/${name}.ts`)
+
+/** Every tool of a Studio extension, as a page with all of them advertises it: `game_ext_<extension>_<tool>`. */
+function studioTools() {
+  const registry = new StudioExtensionRegistry()
+  registerBuiltInExtensions(registry)
+  for (const extension of [paceExtension(), streamExtension(), raceTunerExtension(createRaceTuner())]) registry.register(extension)
+  return registry.advertisedGameTools().map(({ name, schema }) => ({ name, inputSchema: schema }))
+}
+
+test('the guard of MCP arguments reads the tools of every Studio extension there is (#3004)', () => {
+  const sources = repoFiles().tracked.filter((file) => /^(engine|kits|games)\/.*\.(ts|m?js)$/.test(file) && !/(^|\/)test\//.test(file) && /\bgameTools\s*[:=]\s*\[/.test(read(file)))
+  assert.deepEqual(sources.sort(), TOOL_SOURCES, 'a file that gives an extension tools belongs in TOOL_SOURCES, and its extension in studioTools()')
+  const names = studioTools().map(({ name }) => name)
+  assert.equal(new Set(names).size, names.length)
+  const written = TOOL_SOURCES.flatMap((file) => [...read(file).matchAll(/\bname: '([\w-]+)',\s*(?:access|description):/g)].map(([, name]) => name.replaceAll('-', '_')))
+  assert.ok(written.length >= 20, `only ${written.length} names were found in the files`)
+  for (const name of written) assert.ok(names.some((full) => full.endsWith(`_${name}`)), `no extension of studioTools() has ${name}`)
+  for (const extension of ['voxel_inspector', 'render_lab', 'city_tiles', 'workbench', 'characters', 'pace', 'stream', 'race_tuner']) assert.ok(names.some((name) => name.startsWith(`game_ext_${extension}_`)), extension)
+})
+
+test('game_snapshot and game_frame say how to take a full-size picture without its base64 in the answer (#3004)', () => {
+  for (const name of ['game_snapshot', 'game_frame']) {
+    const { description, inputSchema: { properties: { includeImage, save } } } = CORE_GAME_TOOLS.find((tool) => tool.name === name)
+    assert.match(description, /save=true.*includeImage.*false.*screenshotPath with Read/, name)
+    assert.match(includeImage.description, /false.*save=true.*Read screenshotPath/, name)
+    assert.match(save.description, /includeImage.?false.*screenshotPath with Read/, name)
+    assert.ok(includeImage.description.includes(`default ${name === 'game_frame'}`), `${name}: the default`)
+  }
+})
+
 test('every array in an MCP tool\'s arguments says what it holds, or Gemini refuses the whole tool list (#3004)', () => {
   const array = { type: 'array' }
   assert.deepEqual(bareArrays({ properties: { a: array, b: { type: ['array', 'null'], items: null }, c: { anyOf: [{ type: 'string' }, { type: 'array', items: array }] }, d: { oneOf: [array], allOf: [{ properties: { e: array } }] } }, additionalProperties: array }, 't'),
     ['t.a', 't.b', 't.c.anyOf[1][0]', 't.d.oneOf[0]', 't.d.allOf[0].e', 't.*'])
   const offered = {
     game: CORE_GAME_TOOLS, motion: motionTools, perf: perfTools, shader: shaderTools, audio: AUDIO_MCP_TOOLS,
-    workbench: makeAssetWorkbenchExtension().gameTools.map(({ name, schema }) => ({ name, inputSchema: schema })),
+    studio: studioTools(),
   }
   for (const [server, tools] of Object.entries(offered)) {
     assert.ok(tools.length, server)

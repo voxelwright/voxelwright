@@ -262,13 +262,13 @@ export const CORE_GAME_TOOLS: McpTool[] = [
   },
   {
     name: 'game_snapshot',
-    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (includeImage=true or save=true). On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Anomalies come without their raw detail and only the 10 nearest vehicles are listed, unless verbose=true. Safe while human is playing.',
+    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (save=true or includeImage=true). For a full-size 1280x720 SF scene pass save=true, leave includeImage false (the default) and open the returned screenshotPath with Read: the PNG is 1-2 MB of base64, which overflows inline tool-output limits and takes the whole answer with it. On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Anomalies come without their raw detail and only the 10 nearest vehicles are listed, unless verbose=true. Safe while human is playing.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        includeImage: { type: 'boolean', description: 'Include PNG image content block for multimodal inspection (default false).' },
-        save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
+        includeImage: { type: 'boolean', description: 'Include the PNG inline as a base64 image block (default false). For small captures only: for a full-size SF scene keep it false, pass save=true and Read screenshotPath.' },
+        save: { type: 'boolean', description: 'Write the PNG to disk and return screenshotPath (default false). With includeImage false the answer stays small; open screenshotPath with Read.' },
         canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
         verbose: { type: 'boolean', description: 'Return anomalies with their full raw detail/where, and all nearbyVehicles (default false).' },
@@ -279,14 +279,14 @@ export const CORE_GAME_TOOLS: McpTool[] = [
   },
   {
     name: 'game_frame',
-    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), building/surface segmentation (mode="farIds"), or false-color fine-piece debug views (`beauty`, `role`, `material`, `atlas`, `normal`, `deform`). Supports save=true and includeImage=true.',
+    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), building/surface segmentation (mode="farIds"), or false-color fine-piece debug views (`beauty`, `role`, `material`, `atlas`, `normal`, `deform`). The PNG comes inline unless includeImage=false. For a full-size 1280x720 SF scene pass save=true with includeImage=false and open the returned screenshotPath with Read: the PNG is 1-2 MB of base64, which overflows inline tool-output limits.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
         mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
-        includeImage: { type: 'boolean' },
-        save: { type: 'boolean' },
+        includeImage: { type: 'boolean', description: 'Include the PNG inline as a base64 image block (default true). For a full-size SF scene pass false with save=true and Read screenshotPath.' },
+        save: { type: 'boolean', description: 'Write the PNG to disk and return screenshotPath (default false). Pass includeImage=false with it to keep the answer small; open screenshotPath with Read.' },
         timeoutMs: timeoutSchema('60000'),
       },
       additionalProperties: false,
