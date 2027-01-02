@@ -9,7 +9,9 @@ globalThis.document ??= { documentElement: stub(), head: stub(), body: stub(), c
 globalThis.window ??= globalThis
 globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
-globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+// (One for all, so that a check can ride as on a touch screen: `person.ts` asks once and keeps the answer.)
+const touch = { matches: false, addEventListener() {}, removeEventListener() {} }
+globalThis.matchMedia ??= () => touch
 const { clearWay, footEye, standsBy } = await import('../page/eye.ts')
 const { rows } = await import('../page/edits.ts')
 const { stepSpring } = await import('../page/spring.ts')
@@ -26,7 +28,8 @@ const hud = { panel: stub, cue: () => ({ remove() {} }), card() {}, notice() {} 
 const JERK = 0.08
 const PI = Math.PI, smooth = (a, b, t) => { const u = Math.max(0, Math.min(1, (t - a) / (b - a))); return u * u * u * (u * (u * 6 - 15) + 10) }
 
-/** Someone at `at(t)` (cells, feet on FLOOR) looking `yaw(t)` and `pitch(t)`, through frames of `dts`, in a world of `kind`. */
+/** Someone at `at(t)` (cells, feet on FLOOR and `at(t)[2]` over it) looking `yaw(t)` and `pitch(t)`, through frames of `dts`, in a world of `kind`.
+ *  Over FLOOR their feet are on nothing, unless `grounded`: always, or when it says so. */
 const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {}, held = () => false, grounded = false, draw }) => {
   const asks = [], p0 = at(0), from = []
   const pose = { x: p0[0] / 10, y: (FLOOR + EYES) / 10, z: p0[1] / 10, yaw: yaw(0), pitch: pitch(0) }
@@ -52,7 +55,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {},
     const { told } = createToldScratch()
     const { speed, rot } = going(solver)
     told.moves.push({ id: ID, pos: body(solver), rot })
-    told.live.push({ id: ID, speed, feet: !grounded && (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    told.live.push({ id: ID, speed, feet: !(typeof grounded === 'function' ? grounded(solver) : grounded) && (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
     me.heard({ step: true, steps, simDt: asked, poseHorizon: 0.1, bodies: 1, drawMoves: word(body(solver - STEP + owed)) }, told)
     t += dt
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
@@ -244,6 +247,82 @@ for (const [what, most, unseen, run] of [
   let undrawn = 0
   const r = play({ ...run, grounded: true, draw(me, figures) { if (!me.visible || figures.length !== 1) undrawn++ } })
   check(r.worst < most && undrawn <= unseen && r.most < 48 && !r.inside, `${what}, ${Math.round(1 / run.dts[0])} Hz: jerk ${r.worst.toFixed(3)} m (under ${most}), ${undrawn} undrawn, ${(r.near / 10).toFixed(2)} to ${(r.most / 10).toFixed(2)} m back, ${r.inside} in a wall`)
+}
+// Running off a roof into the gap before the next one (#3096). Looking ahead along the ground only, the eye met the edge of the roof once it was between them: the
+// runner and the next ledge were hidden for a quarter of a second, and then the eye was put in front of the edge in one frame. Now it looks along the fall. Someone
+// sprints the way `turn` says (70 cells a second), goes up from `from` onto the edge of the roof, leaves it at z = 1000, comes against the wall of the next one after `gap`
+// and falls `deep` as the core has it.
+const offRoof = ({ hz, kind, gap, deep = 30, turn = 0, looks = () => turn, stop = gap, aside = () => 0, from = 50, up = 0, seconds = 2.8 }) => {
+  const LEFT = 1.2, lands = LEFT + Math.sqrt(2 * deep / 98), gone = (t) => Math.min(stop, 70 * (t - LEFT))
+  const at = (t) => [1000 + gone(t) * Math.sin(turn) + aside(t - LEFT), 1000 - gone(t) * Math.cos(turn), t < LEFT ? from + (60 - from) * smooth(LEFT - 0.4, LEFT - 0.1, t) : Math.max(60 - deep, 60 - 49 * (t - LEFT) ** 2)]
+  const solid = (x, y, z) => kind(Math.floor(x), Math.floor(y), Math.floor(z)) !== 0
+  const meets = (a, b, stop) => { const d = b.map((v, i) => v - a[i]), l = Math.hypot(...d); for (let s = 0.5; s < l - stop; s += 0.25) if (solid(...a.map((v, i) => v + d[i] * s / l))) return true; return false }
+  let missing = 0
+  const r = play({ dts: [1 / hz], at, yaw: looks, pitch: () => up, seconds, kind, grounded: (t) => t < LEFT || t >= lands, draw(me, figures) { if (!me.visible || figures.length !== 1) missing++ } })
+  const rows = r.rows.filter((row) => row.t > 1), step = Math.max(...rows.slice(1).map((row, i) => Math.hypot(...row.eye.map((v, a) => v - rows[i].eye[a]))))
+  // (The edge of the next roof, which is what is jumped for: in the picture, 70 degrees high, and nothing before it.)
+  const lip = [1000, F + 64.5, 995.5 - gap]
+  const seen = ({ eye, pitch }) => { const d = lip.map((v, a) => v - eye[a]), up = Math.atan2(d[1], Math.hypot(d[0], d[2])) - pitch; return Math.abs(up) < 0.61 && !meets(eye, lip, 2) }
+  const through = rows.slice(1).filter((row, i) => meets(rows[i].eye, row.eye, 0)).length
+  return { ...r, rows, step, missing, through, lost: rows.filter((row) => meets(row.eye, row.head, 1.5) && meets(row.eye, row.head.map((v, a) => v - (a === 1 ? 7 : 0)), 1.5)).length, ledge: rows.filter((row) => row.t < lands && !seen(row)).length }
+}
+const ROOF = [box(900, 1100, F, F + 50, 1000, 1200), box(900, 1100, F, F + 60, 1000, 1004)]
+for (const gap of [20, 28, 36]) for (const [hz, most] of [[30, 6], [60, 4], [120, 3]]) {
+  const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
+  check(!r.lost && !r.missing && !r.ledge && r.step < most && !r.inside, `off a roof, the next one ${gap / 10} m on, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, the next ledge out of sight ${r.ledge}, most in a frame ${r.step.toFixed(1)} cells (under ${most}), nearest ${r.near.toFixed(1)}`)
+}
+// Down a gap of 1.2 or 1.6 m the eye has to come right up, as the runner lands there. Not as near as that, it was behind the edge for 0.15 s and then jumped. (The next
+// ledge, straight above them, is out of sight for a moment all the same.)
+for (const gap of [12, 16]) for (const hz of [30, 60, 120]) {
+  const r = offRoof({ hz, gap, kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 996 - gap), box(900, 1100, F, F + 30, 960, 1000)) })
+  check(!r.lost && !r.missing && r.step < 5 && !r.inside, `off a roof into a gap of ${gap / 10} m, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells (under 5), nearest ${r.near.toFixed(1)}`)
+}
+// Turning slowly as they run off and then holding still, as one does to line up a grab: with the look-ahead held back until the turn was over, it came too late, and the roof hid them for longer than without it.
+for (const view of ['desktop', 'touch']) for (const hz of [30, 60, 120]) {
+  touch.matches = view === 'touch'
+  const r = offRoof({ hz, gap: 28, looks: (t) => 0.3225 * Math.min(0.617, Math.max(0, t - 1.2)), kind: world(...ROOF, box(900, 1100, F, F + 64, 800, 968), box(900, 1100, F, F + 30, 960, 1000)) })
+  touch.matches = false
+  check(!r.lost && !r.missing && !r.inside, `off a roof, turning slowly on the way, ${view} view, ${hz} Hz: behind the roof ${r.lost} frames, undrawn ${r.missing}, most in a frame ${r.step.toFixed(1)} cells, nearest ${r.near.toFixed(1)}`)
+}
+// Off at a slant, so that the wall under the roof is met at a glancing angle, the view turning until just before it is between: by the line of sight alone it was seen 5 cells late, and the eye was
+// pushed through its edge. (One case a rate. Begun later than in these, it still is: what is left of that is in #3209.)
+touch.matches = true
+for (const [hz, turn, rate, until, eave] of [[30, -1.2, 1.75, 0.65, 0], [60, -1.3, 1.75, 0.55, 0], [120, -1.1, 1, 0.65, 3]]) {
+  const r = offRoof({ hz, gap: 300, deep: 48, from: 60, turn, looks: (t) => turn - rate * Math.max(0, 1.2 + until - Math.max(t, 1.2)), kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F + 56, F + 60, 1000 - eave, 1000), box(600, 1400, F, F + 12, 600, 1000)) })
+  check(!r.through && !r.inside, `off a roof at a slant, turning at ${rate} rad a second until ${until} s in, ${hz} Hz: through the wall in ${r.through} frames, most in a frame ${r.step.toFixed(1)} cells`)
+}
+touch.matches = false
+// What coming in for a fall must not cost. It stops where it was to come to, also as they land: with the speed it had it went on to the head, and nobody was drawn for a second.
+for (const hz of [30, 60, 120]) {
+  const r = offRoof({ hz, gap: 11, stop: 8, deep: 24, from: 60, seconds: 4, kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F, F + 66, 700, 989), box(900, 1100, F, F + 36, 980, 1000)) })
+  check(r.near > 5 && !r.inside, `landed in a gap of 1.1 m, ${hz} Hz: nearest ${r.near.toFixed(1)}`)
+}
+// A wall a cell thick that stands aslant beside the gap, and the view turned in the fall: a little, and it is no post to go through; far round, and it goes to this side of it, not to the head.
+const ASLANT = world(box(900, 1100, F, F + 60, 1000, 1200), box(900, 1100, F, F + 66, 600, 956), ...Array.from({ length: 42 }, (_, j) => box(1006 + j, 1007 + j, F, F + 90, 996 + j, 999 + j)))
+const turnsTo = (to, most = to) => (t) => Math.sign(to) * Math.min(Math.abs(most), Math.abs(to) * Math.min(1, Math.max(0, t - 1.65) * 3.5))
+for (const hz of [30, 60, 120]) {
+  const fall = { hz, gap: 44, stop: 41, deep: 60, from: 60, kind: ASLANT }
+  const little = offRoof({ ...fall, looks: turnsTo(-1.85, -0.16) }), far = offRoof({ ...fall, looks: turnsTo(-2.1), aside: (t) => -40 * Math.max(0, t - 0.5) ** 2 })
+  check(!little.through && !little.inside, `a little round in a fall, beside a wall aslant, ${hz} Hz: through it in ${little.through} frames, most in a frame ${little.step.toFixed(1)} cells`)
+  check(!far.through && !far.inside && far.step < 18, `far round in a fall, beside a wall aslant, ${hz} Hz: through it in ${far.through} frames, most in a frame ${far.step.toFixed(1)} cells (under 18)`)
+}
+// Where nothing would come between, a fall changes nothing: off a flat roof onto one 1.4 m lower, along the edge and off it, and running downhill, which is no fall though the body
+// goes down and its feet leave the ground for a moment (`hops`). The numbers are what was measured before the eye looked along a fall: the nearest, the mean and the most in a frame (cells).
+const asBefore = (what, r, was) => {
+  const rows = r.rows.filter((row) => row.t > 1), is = [Math.min(...rows.map((row) => row.far)), rows.reduce((sum, row) => sum + row.far, 0) / rows.length, Math.max(...rows.slice(1).map((row, i) => Math.hypot(...row.eye.map((v, a) => v - rows[i].eye[a]))))]
+  check(is.every((v, i) => Math.abs(v - was[i]) < 0.02) && !r.inside, `${what}: as before, nearest ${is[0].toFixed(2)}, mean ${is[1].toFixed(2)}, most in a frame ${is[2].toFixed(2)} cells`)
+}
+const LOW = world(box(900, 1100, F, F + 60, 1000, 1200), box(700, 1300, F, F + 46, 700, 1000))
+for (const [hz, flat, along, step, down, hops] of [[30, [46.42, 46.46, 2.76], [46.42, 46.46, 2.76], [42.68, 44.96, 3.07], [27.63, 27.89, 1.46], [28.22, 28.86, 1.72]], [60, [46.42, 46.46, 1.48], [46.42, 46.46, 1.48], [41.82, 44.55, 1.59], [27.36, 27.42, 0.7], [27.38, 27.63, 0.9]], [120, [43.17, 45.27, 0.86], [30.27, 39.33, 1.18], [38.08, 43.0, 0.93], [27.29, 27.33, 0.35], [27.31, 27.55, 0.47]]]) {
+  asBefore(`off a flat roof, ${hz} Hz`, offRoof({ hz, gap: 300, deep: 14, from: 60, kind: LOW }), flat)
+  asBefore(`off the side of a roof at a slant, ${hz} Hz`, offRoof({ hz, gap: 300, deep: 14, from: 60, turn: -1.45, kind: LOW }), along)
+  // (Looking up, with the eye low: 0.43 s in the air.)
+  asBefore(`off a step 0.9 m high, ${hz} Hz`, offRoof({ hz, gap: 300, deep: 9, from: 60, up: 0.15, kind: world(box(900, 1100, F, F + 60, 1000, 1200), box(700, 1300, F, F + 51, 700, 1000)) }), step)
+  // (37 cells a second down a slope of 0.5. Off the slope level, a body is 0.38 s in the air before it meets it again.)
+  const down0 = (t) => 0.5 * (400 - 37 * t), HOPS = 0.6, AIR = 0.5 * 37 / 49, into = (t) => Math.max(0, t - 0.5) % HOPS
+  const hill = { dts: [1 / hz], yaw: () => 0, pitch: () => 0, seconds: 3, kind: (x, y, z) => (y < F + Math.round(0.5 * (z - 600)) ? 7 : 0) }
+  asBefore(`running downhill, ${hz} Hz`, play({ ...hill, at: (t) => [1000, 1000 - 37 * t, down0(t)], grounded: true }), down)
+  asBefore(`running downhill, leaving the ground for 0.4 s at a time, ${hz} Hz`, play({ ...hill, at: (t) => [1000, 1000 - 37 * t, t > 0.5 && into(t) < AIR ? down0(t - into(t)) - 49 * into(t) ** 2 : down0(t)], grounded: (t) => t <= 0.5 || into(t) >= AIR }), hops)
 }
 // Aiming, with a post across the aim and a wall built behind: the eye comes in past both, and what is aimed at stays in sight.
 {

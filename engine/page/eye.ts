@@ -67,11 +67,12 @@ const THROUGH = 9, RING = 8
 /** How many such things one way is looked past. */
 const SLIM_MOST = 3
 /** Whether what stands at a place stands alone there: the ring round it is open. (A wall seen along its edge is as thin, and is met in the ring.) */
-const alone = (stands: StandsFn, x: number, y: number, z: number): boolean => {
-  for (let i = 0; i < 12; i++) if (stands(x + RING_X[i], y, z + RING_Z[i])) return false
+const alone = (stands: StandsFn, x: number, y: number, z: number, fine = false): boolean => {
+  for (let i = 0; i < RING_X.length; i += fine ? 1 : 2) if (stands(x + RING_X[i], y, z + RING_Z[i])) return false
   return true
 }
-const RING_X = Array.from({ length: 12 }, (_, i) => RING * Math.cos(i * Math.PI / 6)), RING_Z = Array.from({ length: 12 }, (_, i) => RING * Math.sin(i * Math.PI / 6))
+// (`fine`, once in for a fall, is two cells apart: at four, most walls a cell thick that stand aslant passed between them and were taken for a post, #3096. On the feet it stays at four, which the checks at doorways and holes were tuned to.)
+const RING_X = Array.from({ length: 24 }, (_, i) => RING * Math.cos(i * Math.PI / 12)), RING_Z = Array.from({ length: 24 }, (_, i) => RING * Math.sin(i * Math.PI / 12))
 const PAST = [0, 0, 0], LEFT = [0, 0, 0]
 /** How many slim things the last `clearPast` looked past. */
 let slim = 0
@@ -79,7 +80,7 @@ let slim = 0
  * `clearWay`, past what is slim (#2590). One post a cell thick, met at a run, took the eye from 4.7 m back to 1.9 m and let
  * it out again, and a street has one every few metres. What hides a hand's breadth of the picture is no wall, and is seen past.
  */
-export function clearPast(stands: StandsFn, head: readonly number[], off: readonly number[]): number {
+export function clearPast(stands: StandsFn, head: readonly number[], off: readonly number[], fine = false): number {
   let free = clearWay(stands, head, off)
   slim = 0
   if (free >= 1) return free
@@ -97,14 +98,14 @@ export function clearPast(stands: StandsFn, head: readonly number[], off: readon
       const x = off[0] + head[0], y = off[1] + head[1], z = off[2] + head[2]
       for (let i = 0; i < 4; i++) {
         const bx = x + (i === 0 ? 2 : i === 1 ? -2 : 0), bz = z + (i === 2 ? 2 : i === 3 ? -2 : 0)
-        if (stands(bx, y, bz)) return alone(stands, bx, y, bz) ? 1 : free
+        if (stands(bx, y, bz)) return alone(stands, bx, y, bz, fine) ? 1 : free
       }
       return free
     }
     const met = d
     while (d <= met + THROUGH && at(d)) d += 0.5
     const mid = (met + d) / 2
-    if (d > met + THROUGH || !alone(stands, head[0] + ux * mid, head[1] + uy * mid, head[2] + uz * mid)) return free
+    if (d > met + THROUGH || !alone(stands, head[0] + ux * mid, head[1] + uy * mid, head[2] + uz * mid, fine)) return free
     // On from behind it.
     slim++
     d += 0.5
@@ -168,10 +169,19 @@ const PUT = 20, SPUN = 1.2
 /** Taking aim, how far either side of the middle of the picture is kept clear as far as the body (cells), and the nearest behind the head the eye comes in for that. */
 const SIGHT = 3, SIGHT_NEAREST = 5
 
+/** A fall: how far under the head the feet are and how far to each side the body goes (cells), and how fast it gains speed (cells/s2). */
+const FEET = 16, SIDE = 2, UP_ON = 4, GAINS = 98
+/** A view that turns faster than this (radians/s) is not still. */
+const STILL = 1.5
+/** How finely and how far ahead a fall is looked along, and how long before something would hide the runner the eye has to be in front of it (seconds). Less time
+ *  in the air than `HOP` is no fall: running downhill and down stairs, the feet leave the ground all the time. For what is only on the way down the eye comes no nearer than `PASSES` (cells). */
+const FALL_STEP = 0.05, FALL_MOST = 0.55, FALL_LEAD = 0.35, HOP = 0.5, PASSES = 20
+
 export interface FootEye {
   /** How much of the way from `head` out by `off` the eye is this frame (0 to 1). `sight`: the way it looks, while someone takes aim along it.
-   *  `climbing`: a climbing recording has the body, so where the head has been going says nothing about where it will be (#3096). */
-  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[], climbing?: boolean): number
+   *  `climbing`: a climbing recording has the body, so where the head has been going says nothing about where it will be (#3096).
+   *  `falls`: the body's own speed up (cells/s) while it is off its feet and the air does not carry it, else nothing. */
+  room(head: readonly number[], off: readonly number[], dt: number, sight?: readonly number[], climbing?: boolean, falls?: number): number
   /** How far to the right of that way (cells, level) the eye is this frame: round a post it would have gone through. */
   readonly aside: number
   /** The next frame's eye is at its place at once: a cut, or a body set down elsewhere. */
@@ -195,6 +205,8 @@ export function footEye(stands: StandsFn): FootEye {
   let hides = false
   // The way back last frame and how fast it turns; where the head was and how fast it goes.
   let roundWas = 0, turning = 0, upWas = 0, rising = 0, wasX = 0, wasY = 0, wasZ = 0, goX = 0, goZ = 0, farWas = 0
+  // How long the body has been off its feet, and whether the eye has come in for where it falls and not stopped since.
+  let flown = 0, led = false
   // How far aside of its way it is and how fast it goes there, and that as a step on the ground.
   const beside = new Float64Array(2)
   let besideX = 0, besideZ = 0
@@ -224,7 +236,7 @@ export function footEye(stands: StandsFn): FootEye {
     doubt = false
     if (look || (!beyond && stale && afresh < AFRESH)) {
       way[0] = ux * reach; way[1] = uy * reach; way[2] = uz * reach
-      said[n] = reach * clearPast(stands, head, way); long[n] = reach; seen[n] = clock
+      said[n] = reach * clearPast(stands, head, way, led); long[n] = reach; seen[n] = clock
       from[n * 3] = head[0]; from[n * 3 + 1] = head[1]; from[n * 3 + 2] = head[2]
       if (!look) afresh++
       return Math.min(far, said[n])
@@ -292,9 +304,42 @@ export function footEye(stands: StandsFn): FootEye {
     late.length = 0
     return most
   }
+  /** Whether a body with its head there would be in a wall. */
+  const inWall = (x: number, y: number, z: number): boolean => {
+    for (let d = -2; d <= 9; d += 3) if (stands(x + SIDE, y - d, z) || stands(x - SIDE, y - d, z) || stands(x, y - d, z + SIDE) || stands(x, y - d, z - SIDE)) return true
+    return false
+  }
+  /**
+   * How far it may be (cells, `most` at the most) for nothing to come between it and somebody who falls, all the way down (#3096). Looking ahead along the
+   * ground only, the roof just left was met once it hid the runner, and the eye sank through it.
+   */
+  const fallen = (head: readonly number[], off: readonly number[], far: number, most: number, falls: number): number => {
+    let [x, y, z] = head, least = most
+    for (let k = 1; k * FALL_STEP < FALL_MOST + 1e-6; k++) {
+      const t = k * FALL_STEP, from = y, toX = x + goX * FALL_STEP, toZ = z + goZ * FALL_STEP
+      y = head[1] + falls * t - GAINS / 2 * t * t
+      // (At a wall it goes on straight down. What its feet are more than `UP_ON` under the top of is one too: it does not land on that.)
+      if (!inWall(toX, y, toZ) && !stands(toX, from - FEET + UP_ON, toZ)) { x = toX; z = toZ } else if (inWall(x, y, z)) break
+      // (Cell by cell on the way down: a floor may be thinner than one step of a fall.)
+      let down = from
+      while (down > y && !stands(x, down - 1 - FEET, z)) down--
+      const lands = down > y
+      if (lands) y = down
+      // (Where it lands it stays, and there the eye has to come as near as that takes.)
+      const more = COME * Math.max(0, t - FALL_LEAD), nearest = lands ? GONE : PASSES
+      if (y < head[1] && nearest + more < least) {
+        // (With the room the eye needs, as where it is now: by the line alone, a wall it came to at a glancing angle was seen 5 cells late, and the eye was pushed through its corner.)
+        at[0] = x; at[1] = y; at[2] = z
+        const free = clearWay(stands, at, off)
+        if (free < 1) least = Math.min(least, Math.max(nearest, far * free) + more)
+      }
+      if (lands) return flown + t - FALL_STEP < HOP ? most : least // (Somewhere in that step: by its end, a hop downhill at 30 Hz came to 0.52 s.)
+    }
+    return least
+  }
   /** How far it may be from the head (cells), by all it can see coming. */
   const may = (head: readonly number[], off: readonly number[], far: number, round: number, up: number): number => {
-    const past = clearPast(stands, head, off)
+    const past = clearPast(stands, head, off, led)
     hides = slim > 0
     let most = clear = far * past
     most = about(head, far, round, up, clear, false)
@@ -400,7 +445,7 @@ export function footEye(stands: StandsFn): FootEye {
   return {
     get aside() { return beside[0] },
     cut() { held = false },
-    room(head, off, dt, sight, climbing) {
+    room(head, off, dt, sight, climbing, falls) {
       const far = Math.hypot(off[0], off[1], off[2])
       // (Nor is there a way back to judge from a place that is no number.)
       if (!(far >= 1 && Number.isFinite(far + head[0] + head[1] + head[2]))) { held = false; beside.fill(0); besideX = besideZ = 0; return 1 }
@@ -416,8 +461,8 @@ export function footEye(stands: StandsFn): FootEye {
       const goesOn = held, before = short
       let to = 0, put = !goesOn, stops = false
       if (!held) {
-        turning = rising = goX = goZ = vel = push = pace = hidden = 0
-        beside.fill(0); besideX = besideZ = 0; kept = false
+        turning = rising = goX = goZ = flown = vel = push = pace = hidden = 0
+        beside.fill(0); besideX = besideZ = 0; kept = led = false
         seen.fill(-Infinity); afresh = -Infinity // (All of them, this once.)
         short = far - may(head, off, far, round, up)
         held = true
@@ -438,7 +483,14 @@ export function footEye(stands: StandsFn): FootEye {
         if (!side && Math.abs(beside[0]) < 0.01 && Math.abs(beside[1]) < 0.1) beside.fill(0)
         besideX = -off[2] / flat * beside[0]; besideZ = off[0] / flat * beside[0]
         own[0] = off[0] + besideX; own[1] = off[1]; own[2] = off[2] + besideZ
-        to = far - Math.min(sees, may(head, own, far, round, up))
+        const inAir = falls !== undefined && !climbing
+        let free = Math.min(sees, may(head, own, far, round, up))
+        flown = inAir ? flown + dt : 0
+        // (Not while the view turns or something is between them already: how the way back will lie is not known then.)
+        const leads = inAir && Math.max(Math.abs(turning), Math.abs(rising), (Math.abs(turned) + Math.abs(rose)) / dt) < STILL && !(clear < far - short && !hides)
+        if (leads) free = fallen(head, own, far, free, falls)
+        led = leads || (led && (inAir || vel > 0))
+        to = far - free
         // (The aim let go, it comes back behind the head before it goes out: straight out, the thing is in its way.)
         if (kept) to = Math.max(to, far - Math.min(far, keptAt))
         ease(to, to > short ? IN : OUT, dt, next)
@@ -461,14 +513,16 @@ export function footEye(stands: StandsFn): FootEye {
         if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
         // Asked no nearer than `GONE`, it does not coast over that line with what speed it has (#3165). (For a corner, that much further.)
         const line = far - GONE - 0.01
-        if (was <= line && to <= line && short > line + more) { short = line + more; vel = push = 0; stops = true }
+        // (Come in for a fall, not past where it is asked to either, nor as it lands: with the speed it had it went on to the head.)
+        const least = led ? Math.max(was, line, to) : line
+        if ((led || (was <= line && to <= line)) && short > least + more) { short = least + more; vel = push = 0; stops = true }
         if (hidden > HIDDEN) { short = Math.max(short, climbing ? Math.max(far - Math.min(sees, clear), kept ? far - Math.min(far, keptAt) : 0) : to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
       const was = short
       comeOut(head, off, far)
-      if (short - was > 6) {
-        // Through the whole of something: that is a cut, to where it is to be.
+      if (short - was > 6 && !led) {
+        // Through the whole of something: that is a cut, to where it is to be. (Come in for a fall, it is near him already, and goes only to this side of it.)
         short = Math.max(short, to); vel = push = 0; put = true
         comeOut(head, off, far)
       } else if (short !== was) { vel = Math.max(0, vel); push = 0 } // (On at the speed it had: stopped there, it started again in the next frame.)
