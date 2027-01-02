@@ -166,7 +166,10 @@ export function localStrike(
     tool: { name: 'Powered Strike', use: () => null },
     rupture,
     /** Where they stand in the world, for the dust to leave them seen. Null aboard something. */
-    soles: () => (me.feet && !me.feet.frame ? me.feet.at : null),
+    soles() {
+      const feet = me.feet
+      return feet && !feet.frame ? feet.at : null
+    },
     feedback(gapMs: number) {
       // Only the brief result ages on HUD frames. Neither the hold nor
       // the contact window advances until the mover replies.

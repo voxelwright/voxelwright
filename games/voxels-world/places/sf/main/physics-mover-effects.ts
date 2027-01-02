@@ -272,17 +272,18 @@ function newDust(smoke: Puffs, hits: readonly Hit[]): { h: Hit; wall: Broken }[]
   // (What gives as easily as a table may stand before a wall of the same stuff, and does not take its dust away.)
   const bit = (h: Hit) => 1 << ((h.kind & 15) + (h.push < SLIGHT ? 16 : 0))
   for (const h of hits) {
-    const k = walls.findIndex((w, i) => {
-      if (i >= told || w.who !== h.who || Math.abs(h.at[1] - w.at[1]) > SAME_WALL.aside) return false
+    const k = walls.findIndex((w) => {
+      // (Round a corner is another wall.)
+      if (w.who !== h.who || w.out[0] * h.out[0] + w.out[2] * h.out[2] < 0.5 || Math.abs(h.at[1] - w.at[1]) > SAME_WALL.aside) return false
       const [on, aside] = offHit(w, h.at)
       return Math.abs(on) <= SAME_WALL.on && Math.abs(aside) <= SAME_WALL.aside
     })
     const wall = walls[k] ?? { who: h.who, at: [...h.at], out: h.out, t: now, stuff: 0, puffs: 0 }
     if (k < 0) walls.push(wall)
-    else if (wall.stuff & (bit(h) | 1 << (h.kind & 15))) continue
+    else if (k < told && wall.stuff & (bit(h) | 1 << (h.kind & 15))) continue
     fresh.push({ h, wall })
   }
-  // (Two breaks of one answer are two, whatever they are of: they share what an answer may have.)
+  // (Breaks of one answer all make dust, whatever they are of: they share what an answer may have.)
   for (const { h, wall } of fresh) wall.stuff |= bit(h)
   lately.set(smoke, walls)
   return fresh

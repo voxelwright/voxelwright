@@ -91,6 +91,12 @@ test('a wall told of again makes no second burst, and the next wall its own', as
   assert.deepEqual(await told([again(partition, 0), again(partition, 0.15, 8)]), [PUFFS, PUFFS])
   assert.deepEqual(await told([again(partition, 0), again(partition, 0.016, 0, { a: 9 })]), [PUFFS, PUFFS])
   assert.deepEqual(await told([again(partition, 0), again(partition, 0.25)]), [PUFFS, PUFFS])
+  // Plaster and boards told of at once are one wall as well: none of it again, and never more than 150.
+  const both = again(plaster, 0), behind = again(boards, 0)
+  const once: Parameters<typeof told>[0][number] = { ...both, dust: [...both.dust, ...behind.dust], struck: [...both.struck, ...behind.struck] }
+  assert.deepEqual(await told([once, again(plaster, 0.016), again(boards, 0.033), again(plaster, 0.05, 1, { kindB: 8 })]), [PUFFS, 0, 0, 30])
+  // The wall round the corner is another one, however near.
+  assert.deepEqual(await told([again(partition, 0), again(partition, 0.05, 0, { way: [partition.struck[0].way[2], 0, -partition.struck[0].way[0]] })]), [PUFFS, PUFFS])
   // A table before a wooden wall takes none of its dust away.
   assert.deepEqual(await told([again(boards, 0, -4, { push: 120 }), again(boards, 0.05)]), [2, 30])
 })
