@@ -548,6 +548,24 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall
                 for &y in &plan.floors[..plan.floors.len() - 1] {
                     b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [y, y + 4], [WALL - 1, WALL + 1]).fine().seen(NEAREST));
                 }
+                // Match partition skirting along habitable ground-floor exterior walls (#3224).
+                let garage_floor = kind(CONCRETE, grey(8));
+                for h in steps {
+                    if h.floor == garage_floor {
+                        continue;
+                    }
+                    let span = match side_idx {
+                        FRONT if h.o[0] <= WALL => Some([h.a[0].max(WALL), h.a[1].min(w - WALL)]),
+                        LEFT if h.a[0] <= WALL => Some([(d - h.o[1]).max(WALL), (d - h.o[0]).min(d - WALL)]),
+                        RIGHT if h.a[1] >= w - WALL => Some([h.o[0].max(WALL), h.o[1].min(d - WALL)]),
+                        BACK if h.o[1] >= d - WALL => Some([(w - h.a[1]).max(WALL), (w - h.a[0]).min(w - WALL)]),
+                        _ => None,
+                    };
+                    if let Some([lo, hi]) = span && lo < hi {
+                        // Whole-cell flush skirting inside the interior plaster layer aligns seamlessly with wallHit (#3224).
+                        b.put(Solid::new(kind(PLASTER, WHITE), [lo, hi], [h.y, h.y + 4], [WALL - 4, WALL]).seen(NEAREST));
+                    }
+                }
                 // Uniform parapet core matching outer wall (omitted on internal wing seams so decks merge cleanly).
                 if !seam {
                     b.put(Solid::new(outer, [0, long], [roof, top], [4, WALL]).seen(NEAR));
@@ -2797,9 +2815,9 @@ pub fn ground_lobby_doors(plan: &Plan, gp: &GroundPlan) -> (Vec<(i16, i16)>, Vec
         // the lower floor would also cut the edge of the lobby slab.
         let door_y = if gp.garage_stoop || gp.garage_front(z.a).is_some() { gp.lobby } else { gp.lobby.min(z.floor) };
         if z.a[1] <= plan.stair[0] {
-            left.push((rooms::garage_passage(plan, gp, z), door_y));
+            left.push((rooms::ground_passage(plan, gp, z), door_y));
         } else if z.a[0] >= plan.stair[1] {
-            right.push((74, door_y));
+            right.push((rooms::ground_passage(plan, gp, z), door_y));
         }
     }
     (left, right)

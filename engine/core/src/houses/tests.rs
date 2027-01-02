@@ -563,10 +563,10 @@ fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
     // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains, for the rim of its courts, and for
-    // the clear glass of its shops, and for bricks the page draws: #2580.)
-    assert_eq!(house_fingerprint(&make(&corner())), 0xe306_bf6f_3e3c_c8a0, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x70dc_d48f_4849_9c78, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0xf146_af2a_0533_ae39, "Edwardian between() output drifted");
+    // the clear glass of its shops, and for bricks the page draws: #2580; broad curtain folds & cohesive sofa pillows: #3224.)
+    assert_eq!(house_fingerprint(&make(&corner())), 0x312c_1c3c_e4af_905c, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xa6db_edad_1b2b_031c, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0x350c_e189_95a6_6b61, "Edwardian between() output drifted");
 }
 
 /// One brick in ten was a run of 40 cm of the next tone, half as light: a wall of dark blots. The page draws its bricks, and
@@ -3899,4 +3899,218 @@ fn what_the_page_is_told_of_a_roof_has_cells_in_every_size() {
     }
     assert!(missed.len() * 200 < asked as usize, "{} of {asked} places have no cell: {missed:#?}", missed.len());
     assert!(parapets > 20 && machines > 3 && asked > 5000 && own * 10 > asked * 9, "{parapets} heads, {machines} machines, {asked} places, {own} of the kinds told");
+}
+
+/// Regression (#3224): a wide ground-floor lobby room (like 3745 24th St) carries flush white skirting along its exterior
+/// wall to match interior partitions, broad soft curtain folds without 1 q comb fins, cohesive sofa cushions without
+/// wall-colored cutouts or overhanging arm throws, and evenly spaced ceiling lights across the full wing width.
+#[test]
+fn ground_floor_lobby_skirting_curtains_sofa_and_wide_lighting() {
+    use crate::kinds::{PLASTER, WHITE, colour, kind};
+
+    let site = styled_site(
+        HouseStyle::StuccoApartment,
+        [2963, 889],
+        1,
+        0b11,
+        record::LOBBY,
+        255,
+        3_495_653_257,
+        level_ground(20),
+    );
+    let h = make(&site);
+    let white = kind(PLASTER, WHITE);
+
+    // 1. Ground-floor exterior front wall must have flush white interior skirting at the lobby floor level.
+    let mut skirting_hits = 0usize;
+    for a_q in (40i16..660).step_by(20) {
+        let u = h.origin[0] + f32::from(a_q) / Q;
+        let w = h.origin[1] + f32::from(fittings::WALL - 2) / Q;
+        if [6.0f32, 10.0, 14.0].into_iter().any(|y_q| crate::scratch::plain(h.kind_at((u, w), y_q / Q, 0.1)) == white) {
+            skirting_hits += 1;
+        }
+    }
+    assert!(skirting_hits >= 20, "expected flush white skirting along ground-floor exterior wall, got {skirting_hits} hits");
+
+    // 2. Window curtains at NEAREST must use continuous >= 2 q drapery and broad (>= 4 q) pleats, never 1 q razor fins.
+    let curtain_cloths = [kind(PLASTER, colour(3, 0)), kind(PLASTER, colour(2, 1))];
+    let mut found_curtain_drape = false;
+    let mut found_curtain_pleat = false;
+    for solid in &h.solids {
+        if solid.flags & (FINE | NEAREST) == (FINE | NEAREST)
+            && curtain_cloths.contains(&solid.kind)
+            && solid.lo[2] > fittings::WALL
+            && solid.hi[2] <= fittings::WALL + 4
+            && solid.hi[1] - solid.lo[1] >= 24
+        {
+            let wide = solid.hi[0] - solid.lo[0];
+            let thick = solid.hi[2] - solid.lo[2];
+            assert!(wide >= 4, "curtain fold must be >= 4 q wide (not a 1 q razor fin), got {solid:?}");
+            if solid.count == 1 && thick >= 2 {
+                found_curtain_drape = true;
+            }
+            if solid.count > 1 && wide >= 4 {
+                found_curtain_pleat = true;
+            }
+        }
+    }
+    assert!(found_curtain_drape && found_curtain_pleat, "expected broad continuous curtain drape + soft pleats");
+
+    // 3. Sofa parts must not use wall-paint beige cushions or overhanging armrest throws.
+    let wall_beiges = [kind(PLASTER, colour(3, 0)), kind(PLASTER, colour(3, 1))];
+    for n in 0..6u8 {
+        let mut b = build::Builder::default();
+        let of = furniture::cloths(n);
+        let id = furniture::sofa(&mut b, 56, of);
+        let part = b.house.parts[usize::from(id)];
+        let solids = &b.house.solids[part.first as usize..(part.first + part.count) as usize];
+        assert!(solids.iter().all(|s| !wall_beiges.contains(&s.kind)), "sofa palette {n} uses wall-beige solid: {solids:?}");
+        assert!(solids.iter().all(|s| s.hi[0] <= 28 && s.lo[0] >= -28), "sofa width 56 overhangs armrest: {solids:?}");
+        assert!(solids.iter().any(|s| s.count >= 2), "56 q loveseat should segment into >= 2 cushions");
+    }
+
+    // 4. Wide (~17 m) ground-floor lobby wing must receive multiple spaced ceiling lamps so its far half is lit.
+    let lobby_lamps = h.lamps.iter().filter(|l| l.at[0] > 40.0 && l.at[0] < 680.0 && l.at[1] < 140.0 && l.at[2] > 20.0 && l.at[2] < 340.0).count();
+    assert!(lobby_lamps >= 3, "expected >= 3 spaced ceiling lamps across 17 m lobby wing, got {lobby_lamps}");
+}
+
+/// Regression (#3224): interior doorways opening into a stair hall must never be obstructed immediately
+/// behind the threshold by a rising stair flight, stringer, mid-landing, or balustrade.
+#[test]
+fn interior_doorways_clear_of_stairs_and_railings() {
+    // 1. Exact reported building: 3745 24th St (StuccoApartment, 29.63 x 8.89 m, 1 upper floor, Lobby).
+    let site_3745 = styled_site(
+        HouseStyle::StuccoApartment,
+        [2963, 889],
+        1,
+        0b11,
+        record::LOBBY,
+        255,
+        3_495_653_257,
+        level_ground(20),
+    );
+    let sp = stucco_apartment::plan_of(&site_3745);
+    let (left_doors, right_doors) = common::ground_lobby_doors(&sp.plan, &sp.ground);
+    assert!(!left_doors.is_empty(), "3745 24th St should have a left lobby foyer doorway");
+    let h = make(&site_3745);
+    let [s0, s1] = sp.plan.stair;
+    let check_door_clear = |label: &str, h: &House, a_range: [i16; 2], is_left: bool, full_depth: bool, door_o: i16, door_y: i16| {
+        // Probe up to 14 q inside the stair hall (`[s0 + 4, s0 + 14]` / `[s1 - 14, s1 - 4]`) on
+        // `Stoop` (`raised_stoop`) and `Garages` (`street_door` / 2-leaf `recessed_alcove`) when
+        // `door_o < 56`, where the open front-entry leaf stands ~17-18 q into the hall while leaving
+        // a walkable foyer lane past the threshold; probe the full 24 q depth everywhere else
+        // (including all `Lobby` doorways where `deco_lobby_portal` / `arched_portal` leaves fold
+        // inside their vestibules). Any rising stair flight, stringer, or balustrade occupies
+        // `[s0, s0 + 40]`, so both depths catch all stair/railing obstructions.
+        let probe_a = if !full_depth && door_o < 56 {
+            if is_left { [a_range[0], a_range[0] + 10] } else { [a_range[1] - 10, a_range[1]] }
+        } else {
+            a_range
+        };
+        // Walkable solid floor directly beneath the stair-hall threshold.
+        let mut floor_solid = 0usize;
+        for a in (probe_a[0]..=probe_a[1]).step_by(4) {
+            for o in (door_o - 8..=door_o + 8).step_by(4) {
+                let at = (h.origin[0] + f32::from(a) / Q, h.origin[1] + f32::from(o) / Q);
+                if h.kind_at(at, (f32::from(door_y) - 2.0) / Q, 0.025) != 0 {
+                    floor_solid += 1;
+                }
+            }
+        }
+        assert!(floor_solid >= 6, "{label}: doorway at o={door_o} y={door_y} lacks solid stair-hall floor ({floor_solid} hits)");
+        // Full unobstructed headroom across the threshold into the stair hall (no rising stair treads, stringer, or rail).
+        for a in (probe_a[0]..=probe_a[1]).step_by(4) {
+            for o in (door_o - 10..=door_o + 10).step_by(4) {
+                let at = (h.origin[0] + f32::from(a) / Q, h.origin[1] + f32::from(o) / Q);
+                for y in (door_y + 4..=door_y + 72).step_by(4) {
+                    let k = h.kind_at(at, f32::from(y) / Q, 0.025);
+                    assert_eq!(k, 0, "{label}: doorway at o={door_o} y={door_y} blocked in stair hall at a={a} o={o} y={y} (kind={k})");
+                }
+            }
+        }
+    };
+    for &(door_o, door_y) in &left_doors {
+        // Full 24 q (`60 cm`) clearance behind the 3745 24th St doorway: zero stairs, railings, OR protruding street door leaf.
+        check_door_clear("3745 24th St left", &h, [s0 + 4, s0 + 24], true, true, door_o, door_y);
+    }
+    for &(door_o, door_y) in &right_doors {
+        check_door_clear("3745 24th St right", &h, [s1 - 24, s1 - 4], false, true, door_o, door_y);
+    }
+
+    // Real 3D grid walkability BFS from inside the left lobby room through the open doorway into the stair hall and upstairs.
+    let nx = (site_3745.width / 4) as i32;
+    let nz = (site_3745.depth / 4) as i32;
+    let cells = Cells::on_grid(&h, &site_3745, [0, 0], [nx, nz], |x, z| {
+        (h.origin[0] + (x as f32 + 0.5) * 0.1, h.origin[1] + (z as f32 + 0.5) * 0.1)
+    });
+    let lobby_y = i32::from(sp.ground.lobby / 4);
+    let room_start = [i32::from((s0 - 36) / 4), lobby_y, 20];
+    assert!(cells.stands(room_start[0], room_start[1], room_start[2]), "player start in left lobby room must be walkable");
+    let walked = cells.walked_within(room_start, |x, y, z| (3..nx - 3).contains(&x) && (3..nz - 3).contains(&z) && y >= lobby_y - 2);
+    let hall_mid = [i32::from((s0 + s1) / 8), lobby_y, i32::from(left_doors[0].0 / 4)];
+    assert!(walked.contains(&hall_mid), "cannot walk from 3745 24th St lobby room through open door into stair hall at {hall_mid:?}");
+    let first_y = i32::from(sp.plan.first() / 4);
+    assert!(walked.iter().any(|&[x, y, _]| y == first_y && x >= i32::from(s0 / 4) && x <= i32::from(s1 / 4)),
+        "cannot walk from 3745 24th St lobby room through open door and up the stairs to first floor y={first_y}");
+
+    // 2. Broad multi-storey sweep across styles, trades, shallow/medium/deep lots, and flat/sloped grades.
+    let mut sloped = level_ground(20);
+    sloped[record::FRONT] = std::array::from_fn(|i| 20 + i as i16 * 35);
+    let styles = [
+        HouseStyle::StuccoApartment,
+        HouseStyle::VictorianFlat,
+        HouseStyle::ModernFlat,
+        HouseStyle::BrickCommercial,
+    ];
+    let trades = [HouseTrade::Lobby, HouseTrade::Stoop, HouseTrade::Garages];
+    let sizes = [[1200u16, 760u16], [1800, 889], [2200, 1050], [1800, 1400], [2400, 1800]];
+    let mut checked_doors = 0usize;
+    for style in styles {
+        for trade in trades {
+            for size in sizes {
+                for &(floors, grade_idx) in &[(1u8, 0usize), (2, 0), (1, 1)] {
+                    let grade = if grade_idx == 0 { level_ground(20) } else { sloped };
+                    let site = data_site(style, size, floors, 0b1, trade, 0, 36, 0, 0, 777, grade);
+                    let choices = HouseChoices::resolve(&site);
+                    let (door, stair) = common::layout_stair_for(&site, &choices, site.width, site.depth, false);
+                    let gp = common::plan_ground(&site, &choices, site.width, stair, door);
+                    if gp.single_storey {
+                        continue;
+                    }
+                    let h = make(&site);
+                    // Probe the actual built stair-hall partitions at ground floor to locate every ground doorway.
+                    let [ps0, ps1] = stair;
+                    let lobby_y = gp.lobby;
+                    for (side_name, is_left, wall_a, hall_range) in [
+                        ("left", true, ps0 - fittings::PARTITION, [ps0 + 4, ps0 + 24]),
+                        ("right", false, ps1, [ps1 - 24, ps1 - 4]),
+                    ] {
+                        // Scan along the stair partition at mid-door height (`lobby_y + 40`) to find doorway centers.
+                        let mut o = fittings::WALL + 8;
+                        while o < site.depth - fittings::WALL - 8 {
+                            let at = (h.origin[0] + f32::from(wall_a + 2) / Q, h.origin[1] + f32::from(o) / Q);
+                            if h.kind_at(at, f32::from(lobby_y + 40) / Q, 0.025) == 0 {
+                                let start = o;
+                                while o < site.depth - fittings::WALL - 8
+                                    && h.kind_at((h.origin[0] + f32::from(wall_a + 2) / Q, h.origin[1] + f32::from(o) / Q), f32::from(lobby_y + 40) / Q, 0.025) == 0
+                                {
+                                    o += 2;
+                                }
+                                let width = o - start;
+                                if (24..=46).contains(&width) {
+                                    let mid_o = (start + o) / 2;
+                                    let tag = format!("{style:?} {trade:?} {size:?} f={floors} g={grade_idx} {side_name}");
+                                    check_door_clear(&tag, &h, hall_range, is_left, trade == HouseTrade::Lobby, mid_o, lobby_y);
+                                    checked_doors += 1;
+                                }
+                            } else {
+                                o += 2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked_doors >= 80, "expected to verify >= 80 ground stair-hall doorways across multi-storey matrix, got {checked_doors}");
 }

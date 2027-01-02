@@ -117,12 +117,15 @@ fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, dark: [i16; 2
             b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 2]).fine().seen(0b10));
             b.put(Solid::new(p.cloth[0], [-s + 4, s - 4], [low, h - 5], dark).fine().seen(0b100));
         }
-        // Curtains to each side, in folds.
+        // Curtains to each side, draped in broad soft folds (avoiding 1 q razor fins that stripe at grazing light, #3224).
         1 | 2 => {
             let wide = (s / 2 + 2).clamp(12, 22);
-            for (x, step) in [(-s - 2, 3), (s + 2 - wide, 3)] {
-                b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
-                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(wide / 3, step, 0));
+            let pleats = if wide >= 18 { 3 } else { 2 };
+            let span = (pleats - 1) * 6 + 4;
+            let pad = (wide - span) / 2;
+            for x in [-s - 2, s + 2 - wide] {
+                b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 1, WALL + 3]).fine().seen(NEAREST));
+                b.put(Solid::new(cloth, [x + pad, x + pad + 4], [2, h + 4], [WALL + 3, WALL + 4]).fine().seen(NEAREST).row(pleats, 6, 0));
                 b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 2, WALL + 4]).fine().seen(0b10));
             }
             // (From a block away there are none: a cell is as wide as a curtain, and the window would be all cloth.)
@@ -1081,13 +1084,14 @@ pub fn deco_lobby_portal(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h:
         b.put(Solid::new(p.trim, [-s, s], [h, h + 16], [recess - 3, recess]).fine());
         b.put(Solid::new(PANE, [-s + 3, s - 3], [h + 2, h + 13], [recess - 2, recess - 1]).fine().seen(NEAR));
         b.put(Solid::new(DARK, [-s + 3, s - 3], [0, h + 13], [recess - 2, recess + 12]).fine().seen(FAR));
-        // Open glazed bronze/steel double doors folded back against the vestibule sides.
-        let leaf = (w - 8) / 2;
+        // Open glazed bronze/steel double doors folded back inside the vestibule sides (clear of short-hall foyer doors, #3224).
+        let leaf = ((w - 8) / 2).min(recess - 2);
+        let from = recess - leaf;
         for (x, inner) in [(-s, -s + 3), (s - 3, s)] {
-            b.put(Solid::new(p.sash, [x, inner], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
-            b.put(Solid::new(0, [x, inner], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAR));
-            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAREST));
-            b.put(Solid::new(p.gold, [x, inner], [34, 48], [recess + leaf - 5, recess + leaf - 3]).fine().seen(NEAREST));
+            b.put(Solid::new(p.sash, [x, inner], [0, h], [from, recess]).fine().seen(NEAR));
+            b.put(Solid::new(0, [x, inner], [24, h - 6], [from + 4, recess - 4]).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [from + 4, recess - 4]).fine().seen(NEAREST));
+            b.put(Solid::new(p.gold, [x, inner], [34, 48], [from + 3, from + 5]).fine().seen(NEAREST));
         }
         // Geometric Deco wall sconces flanking the portal.
         let lamp_glass = kind(LAMP, colour(3, 1));
@@ -1791,13 +1795,14 @@ pub fn arched_portal(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16
         b.put(Solid::new(p.sash, [-s, s], [h - 2, h + 1], [recess - 3, recess]).fine());
         b.put(Solid::new(PANE, [-s + 2, s - 2], [h, h + rise - 1], [recess - 2, recess - 1]).form(ARCH, (rise - 1).max(4), 0).fine().seen(NEAR));
         b.put(Solid::new(DARK, [-s + 2, s - 2], [0, h + rise - 1], [recess - 2, recess + 12]).form(ARCH, (rise - 1).max(4), 0).fine().seen(FAR));
-        // Walkable open glazed double doors folded back along vestibule cheeks.
-        let leaf = (w - 8) / 2;
+        // Open glazed double doors folded back inside the vestibule sides (clear of short-hall foyer doors, #3224).
+        let leaf = ((w - 8) / 2).min(recess - 2);
+        let from = recess - leaf;
         for (x, inner) in [(-s, -s + 3), (s - 3, s)] {
-            b.put(Solid::new(p.door, [x, inner], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
-            b.put(Solid::new(0, [x, inner], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAR));
-            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAREST));
-            b.put(Solid::new(p.gold, [x, inner], [34, 48], [recess + leaf - 5, recess + leaf - 3]).fine().seen(NEAREST));
+            b.put(Solid::new(p.door, [x, inner], [0, h], [from, recess]).fine().seen(NEAR));
+            b.put(Solid::new(0, [x, inner], [24, h - 6], [from + 4, recess - 4]).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [from + 4, recess - 4]).fine().seen(NEAREST));
+            b.put(Solid::new(p.gold, [x, inner], [34, 48], [from + 3, from + 5]).fine().seen(NEAREST));
         }
         // Flanking wrought-iron entry lanterns.
         let lamp_glass = kind(LAMP, colour(3, 1));

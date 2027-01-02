@@ -75,8 +75,7 @@ impl<'a> Floor<'a> {
             b.flip(f32::from(plan.w), |b| build_court(b, p, plan, court(plan.w - self.court_edges[0])));
         }
         let (left, right) = ground_lobby_doors(plan, self.ground);
-        let garage = self.ground.zones.iter().any(|z| self.ground.garage_front(z.a).is_some());
-        stairs_with_doors(b, p, plan, &left, &right, Access::Standard, garage, Some(self));
+        stairs_with_doors(b, p, plan, &left, &right, Access::Standard, Some(self));
         self.furnish(b);
     }
 
