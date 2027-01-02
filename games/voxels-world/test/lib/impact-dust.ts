@@ -215,7 +215,7 @@ export async function play(b: Break, seed: number, on: boolean, until: number, e
     const left = [...b.answers]
     for (let f = 0; f <= until * 60; f++) {
       const t = f / 60
-      while (left.length && left[0].after <= t + 1e-3) { const a = left.shift()!; emitToldDustEffects(a.dust, ...withNoBodies(), debris, smoke, { dust: 0 } as never, a.struck, on) }
+      while (left.length && left[0].after <= t + 1e-3) { const a = left.shift()!; emitToldDustEffects(a.dust, ...withNoBodies(), debris, smoke, { dust: 0 } as never, a.struck, { rupture: on }) }
       smoke.step(f ? 1 / 60 : first)
       const view = viewAt(b, t)
       each(t, drawn(smoke, view), view)

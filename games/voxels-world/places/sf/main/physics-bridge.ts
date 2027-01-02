@@ -149,9 +149,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     strikePedestrians,
   } = deps
   let { world, farModel, march, staff, falling, smoke, debris, water, ragdolls } = deps
-  /** The soles of a powered runner whose walls tear: the dust leaves them seen (#2969). Each pool of smoke is told once, `soleSmoke` the last. */
-  const runnerSoles = () => mover.localStrike?.soles?.() ?? null
-  let soleSmoke: typeof smoke | null = null
   let lastWaterWindow: Parameters<Flowing['set']>[0] | null = null
   let recoveringEdits = false
   const pendingRecoveryEdits: { edit: Edit; farToo: boolean }[] = []
@@ -1236,8 +1233,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {
-        if (mover.localStrike?.rupture && soleSmoke !== smoke) { soleSmoke = smoke; smoke.keepSeen(runnerSoles) }
-        emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell, told.struck, mover.localStrike?.rupture ?? false)
+        emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell, told.struck, mover.localStrike)
       }
       setBodies(woken ? Math.max(answer.bodies, 1) : answer.bodies)
       burning = answer.burning

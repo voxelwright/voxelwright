@@ -14,7 +14,7 @@ type Call = [name: string, ...args: any[]]
 function asked(dust: DustRow[], more: [StruckRow[]?, boolean?]): { calls: Call[]; fell: number } {
   const calls: Call[] = [], keep = (name: string) => (...args: unknown[]) => { calls.push([name, ...structuredClone(args)]) }
   const fell = { dust: 0 }
-  emitToldDustEffects(dust, ...withNoBodies(), { dust: keep('dust'), burst: keep('burst'), spark: keep('spark') } as never, { paint: keep('paint'), roll: keep('roll') } as never, fell as never, ...more)
+  emitToldDustEffects(dust, ...withNoBodies(), { dust: keep('dust'), burst: keep('burst'), spark: keep('spark') } as never, { paint: keep('paint'), roll: keep('roll') } as never, fell as never, more[0], { rupture: more[1] })
   return { calls, fell: fell.dust }
 }
 const PUFFS = 120, CRUMBS = 720
@@ -71,7 +71,7 @@ async function told(breaks: { t: number; dust: DustRow[]; struck: StruckRow[] }[
   for (const b of breaks) {
     if (b.t > t) smoke.step(b.t - t)
     t = b.t; n = 0
-    emitToldDustEffects(b.dust, ...withNoBodies(), { dust() {}, burst() {}, spark() {} } as never, smoke, { dust: 0 } as never, b.struck, true)
+    emitToldDustEffects(b.dust, ...withNoBodies(), { dust() {}, burst() {}, spark() {} } as never, smoke, { dust: 0 } as never, b.struck, { rupture: true })
     made.push(n)
   }
   return made
@@ -123,9 +123,24 @@ test('the first frame that shows a break shows it as old as it was made, however
   assert.ok(Math.abs(age() - 0.18) < 1e-5)
 })
 
+test('the smoke is told once whom to leave seen, and only of a runner whose walls tear', () => {
+  const told: (() => ArrayLike<number> | null)[] = [], smoke = { paint() {}, roll() {}, keepSeen: (soles: () => ArrayLike<number> | null) => told.push(soles) }
+  const say = (strike?: { rupture: boolean; soles(): P3 }) => emitToldDustEffects(partition.dust, ...withNoBodies(), { dust() {}, burst() {}, spark() {} } as never, smoke as never, { dust: 0 } as never, partition.struck, strike)
+  let at: P3 = [1, 2, 3]
+  const torn = { rupture: true, soles: () => at }
+  say()
+  say({ rupture: false, soles: () => at })
+  assert.equal(told.length, 0)
+  say(torn)
+  say(torn)
+  assert.equal(told.length, 1)
+  at = [4, 5, 6]
+  assert.deepEqual(told[0](), at)
+})
+
 test('where the runner is, and how much of each puff is left, is worked out once a frame', async () => {
   const smoke = await puffs(device, 'rgba16float'), view = viewAt(BREAKS[1], 0)
-  emitToldDustEffects(partition.dust, ...withNoBodies(), { dust() {}, burst() {}, spark() {} } as never, smoke, { dust: 0 } as never, partition.struck, true)
+  emitToldDustEffects(partition.dust, ...withNoBodies(), { dust() {}, burst() {}, spark() {} } as never, smoke, { dust: 0 } as never, partition.struck, { rupture: true })
   smoke.step(1 / 60)
   let asks = 0, looks = 0
   const now = drawn(smoke, view).length, watched = { ...view, get right() { looks++; return view.right } }
@@ -170,7 +185,7 @@ test('however small its rows, a torn wall throws what it may: 720 crumbs and har
     assert.ok(Math.abs(on - all / 2) < 12, `${on} of ${all} on with the runner`)
     // And so many the page's own debris makes of it.
     const debris = await crumbs(device, 'rgba16float')
-    emitToldDustEffects(dust, ...withNoBodies(), debris, { paint() {}, roll() {} } as never, { dust: 0 } as never, partition.struck, true)
+    emitToldDustEffects(dust, ...withNoBodies(), debris, { paint() {}, roll() {} } as never, { dust: 0 } as never, partition.struck, { rupture: true })
     assert.equal(debris.live, all)
   }
 })

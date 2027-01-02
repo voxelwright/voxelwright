@@ -16,6 +16,7 @@ import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { Struck, Told } from '../../../../../engine/page/told.ts'
 import type { PoliceFeature } from '../features/police.ts'
+import type { StrikePort } from './local-strike.ts'
 import type { FellStats, MoverBridgeDeps, MoverProxy, V3 } from './physics-bridge-contract.ts'
 
 /** Logs collisions against un-uploaded street furniture tiles or L0 sectors (#1613). Returns newly recorded hit count. */
@@ -352,7 +353,10 @@ function throwImpactCrumbs(debris: Crumbs, h: Hit, d: Told['dust'][number], side
   if (on > grit) debris.burst(d.at, 1.6, on - grit, col, 0.28, 2.5, 0.5, 'splinter', along)
 }
 
-/** Emits material-specific dust, splinters, glass shards, and metal sparks for `told.dust`. */
+/** The runner each pool of smoke leaves seen: one whose walls tear (#2969). It is told of them once. */
+const keptSeen = new WeakMap<Puffs, object>()
+
+/** Emits material-specific dust, splinters, glass shards, and metal sparks for `told.dust`. `strike`: the local power, whose walls may tear. */
 export function emitToldDustEffects(
   dust: Told['dust'],
   alive: Pick<Living, 'chunks'>,
@@ -362,9 +366,13 @@ export function emitToldDustEffects(
   smoke: Puffs,
   fell: FellStats,
   struck?: readonly Struck[],
-  rupture?: boolean,
+  strike?: Pick<NonNullable<StrikePort['localStrike']>, 'rupture' | 'soles'> | null,
 ): void {
-  const { hits, of } = rupture && struck?.length ? runnerHits(struck, dust) : NO_HITS
+  const { hits, of } = strike?.rupture && struck?.length ? runnerHits(struck, dust) : NO_HITS
+  if (strike?.rupture && strike.soles && keptSeen.get(smoke) !== strike) {
+    keptSeen.set(smoke, strike)
+    smoke.keepSeen(() => strike.soles?.() ?? null)
+  }
   rollImpactDust(smoke, hits, hue)
   let asked = 0
   dust.forEach((d, i) => { if (of[i] && IMPACT_STUFF.has(d.kind & 15)) asked += crumbsOf(d.kind & 15, d.amount) })
