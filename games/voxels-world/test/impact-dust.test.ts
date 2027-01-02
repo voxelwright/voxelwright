@@ -1,0 +1,151 @@
+// #2969. What a powered runner breaks throws its crumbs on with them and rolls its dust along the foot of the wall, and it is clear
+// again in time to steer: the page's own puffs, seen from where the eye was on the saved line. No browser and no GPU.
+//   node --test games/voxels-world/test/impact-dust.test.ts
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { crumbs } from '../../../engine/page/crumbs.ts'
+import { puffs } from '../../../engine/page/puffs.ts'
+import { emitToldDustEffects } from '../places/sf/main/physics-mover-effects.ts'
+import { BASE, BREAKS, TORN, covered, device, drawn, play, routePlaces, runnerPlaces, seeded, struckRow, thick, viewAt, withNoBodies, type Answer, type DustRow, type P3, type StruckRow } from './lib/impact-dust.ts'
+
+type Call = [name: string, ...args: any[]]
+/** What the effect asks of the debris and the smoke. */
+function asked(dust: DustRow[], more: [StruckRow[]?, boolean?]): { calls: Call[]; fell: number } {
+  const calls: Call[] = [], keep = (name: string) => (...args: unknown[]) => { calls.push([name, ...structuredClone(args)]) }
+  const fell = { dust: 0 }
+  emitToldDustEffects(dust, ...withNoBodies(), { dust: keep('dust'), burst: keep('burst'), spark: keep('spark') } as never, { paint: keep('paint'), roll: keep('roll') } as never, fell as never, ...more)
+  return { calls, fell: fell.dust }
+}
+const PUFFS = 16, CRUMBS = 720
+const rolls = (calls: Call[]) => calls.filter((c) => c[0] === 'roll').map((c) => ({ at: c[1] as P3, vel: c[2] as P3, cover: c[7] as number }))
+const sent = (calls: Call[]) => calls.filter((c) => c[0] === 'burst' && c[9]).map((c) => ({ count: c[3] as number, vel: c[9] as P3 }))
+/** As the debris counts them: `dust` of masonry throws 1.6 crumbs for each of three times its amount. */
+const thrown = (calls: Call[]) => calls.reduce((n, c) => n + (c[0] === 'burst' ? Math.round(c[3]) : c[0] === 'dust' ? Math.min(72, c[3] * 3) * 1.6 : 0), 0)
+const [wall, partition, front] = BREAKS.map((b) => b.answers[0])
+
+test('left out or off, it is what it was', () => {
+  for (const { dust, struck } of [wall, partition, front]) {
+    const was = asked(dust, [])
+    // As on main before this: a puff for each of the first six rows that make dust, and no crumb sent anywhere.
+    assert.equal(was.calls.filter((c) => c[0] === 'paint').length, Math.min(6, dust.filter((d) => d.kind !== 11).length))
+    assert.equal(rolls(was.calls).length + sent(was.calls).length, 0)
+    assert.deepEqual(asked(dust, [struck]), was)
+    assert.deepEqual(asked(dust, [struck, false]), was)
+    assert.deepEqual(asked(dust, [undefined, true]), was)
+  }
+  assert.deepEqual(asked([wall.dust[0]], []).calls, [
+    ['dust', wall.dust[0].at, 9, 4, [...withNoBodies()[2](9)]],
+    ['paint', wall.dust[0].at, [0, 3.5, 0], [...withNoBodies()[2](9)].map((c) => 0.42 + 0.45 * c ** 0.5), true],
+  ])
+})
+
+test('the crumbs go on with the runner and off to both sides, and the dust to the sides of the hole', () => {
+  for (const { dust, struck } of [wall, partition, front]) {
+    const { calls, fell } = asked(dust, [struck, true]), on = sent(calls), puff = rolls(calls), hole = struck[0].at
+    assert.equal(fell, dust.reduce((n, d) => n + d.amount, 0))
+    const all = on.reduce((n, c) => n + c.count, 0), mean = on.reduce((n, c) => n + c.count * c.vel[0], 0) / all
+    assert.ok(mean > 30, `forward ${mean}`)
+    for (const side of [-1, 1]) assert.ok(on.filter((c) => c.vel[2] * side > 5).reduce((n, c) => n + c.count, 0) > all * 0.2, `crumbs to side ${side}`)
+    assert.ok(all > thrown(calls) * 0.3 && all < thrown(calls) * 0.7, `part of them: ${all} of ${thrown(calls)}`)
+    assert.ok(thrown(calls) <= thrown(asked(dust, []).calls) + 1, 'no more crumbs than it throws now')
+    assert.equal(calls.filter((c) => c[0] === 'paint').length, 0, 'nothing rises in the hole')
+    for (const side of [-1, 1]) for (const face of [-1, 1]) assert.ok(puff.some((p) => (p.at[2] - hole[2]) * side > 3 && p.vel[2] * side > 15 && p.vel[0] * face > 0), `dust to side ${side}, face ${face}`)
+    assert.ok(puff.every((p) => Math.abs(p.at[2] - hole[2]) >= 3), 'none in the hole')
+  }
+})
+
+test('wood makes less dust than plaster, and a table a little puff', () => {
+  const size = (push: number, kind: number) => asked(partition.dust, [[struckRow([272.2, 164.1, -21.3], push, kind)], true]).calls.filter((c) => c[0] === 'roll').reduce((n, c) => n + c[4] ** 2 * c[7], 0)
+  assert.ok(size(1063, 10) < size(1063, 9) * 0.75)
+  assert.ok(size(1063, 9) < size(1785, 9), 'the harder blow makes more')
+  const table = rolls(asked([{ at: [466 + BASE[0], 160, -24 + BASE[2]], kind: 10, amount: 9 }], [[struckRow([313.2, 164.1, -24.5], 120, 10)], true]).calls)
+  assert.equal(table.length, 2)
+  assert.equal(rolls(asked(front.dust, [[struckRow([376, 164.1, -29.5], 689, 11)], true]).calls).length, 0, 'a pane of glass makes none')
+})
+
+test('never more than sixteen puffs and 720 crumbs an answer', () => {
+  const torn = TORN.answers[0]
+  const many = Array.from({ length: 6 }, (_, i) => struckRow([272.2, 164.1, -21.3 + i], 1000 + i, i % 2 ? 9 : 10))
+  for (const [dust, struck] of [[torn.dust, torn.struck], [[...torn.dust, ...wall.dust, ...front.dust], [...wall.struck, ...torn.struck, ...front.struck]], [torn.dust, many]] as [DustRow[], StruckRow[]][]) {
+    const { calls } = asked(dust, [struck, true])
+    assert.ok(rolls(calls).length <= PUFFS, `${rolls(calls).length} puffs`)
+    assert.ok(thrown(calls) <= CRUMBS + 1, `${thrown(calls)} crumbs`)
+  }
+  assert.ok(thrown(asked(torn.dust, []).calls) > CRUMBS * 2, 'the cap is what holds it')
+})
+
+test('a blow that broke nothing, a car, a thing that is not the world and a row from an old server add nothing', () => {
+  const { dust, struck } = partition, was = asked(dust, [])
+  for (const more of [{ flags: 9 }, { flags: 5 }, { flags: 12 }, { b: 7 }, { way: [0, 0, 0] as P3 }, { push: 0 }]) assert.deepEqual(asked(dust, [[{ ...struck[0], ...more }], true]), was, JSON.stringify(more))
+  assert.equal(asked([], [[{ ...struck[0], flags: 9 }], true]).calls.length, 0)
+  // Dust of something else in the same answer stays as it was.
+  const far: DustRow = { at: [dust[0].at[0], dust[0].at[1], dust[0].at[2] + 60], kind: 9, amount: 9 }
+  assert.deepEqual(asked([...dust, far], [struck, true]).calls.slice(-2), asked([far], []).calls)
+})
+
+test('turned a quarter round, the effects are turned with it', () => {
+  const turn = (v: P3, about: P3 = [0, 0, 0]): P3 => [about[0] - (v[2] - about[2]), v[1], about[2] + (v[0] - about[0])]
+  const at = partition.struck[0].at
+  const a = asked(partition.dust, [partition.struck, true]).calls
+  const b = asked(partition.dust.map((d) => ({ ...d, at: turn(d.at, at) })), [partition.struck.map((s) => ({ ...s, way: turn(s.way) })), true]).calls
+  assert.ok(rolls(a).length && sent(a).length)
+  assert.equal(a.length, b.length)
+  const near = (p: P3, q: P3) => p.every((v, i) => Math.abs(v - q[i]) < 1e-6)
+  a.forEach((c, i) => {
+    assert.ok(near(turn(c[1], at), b[i][1]), `place of ${c[0]} ${i}`)
+    if (c[0] === 'roll') assert.ok(near(turn(c[2]), b[i][2]), `speed of puff ${i}`)
+    if (c[0] === 'burst' && c[9]) assert.ok(near(turn(c[9]), b[i][9]), `speed of crumbs ${i}`)
+  })
+})
+
+test('the page\'s debris sends the crumbs the way it is asked, and its smoke makes none while the world stands still', async () => {
+  const debris = await crumbs(device, 'rgba16float'), smoke = await puffs(device, 'rgba16float')
+  const before = debris.live
+  seeded(1, () => debris.burst([0, 9, 0], 1, 40, [1, 1, 1], 0.3, 2, 0.5, false, [50, 0, 0]))
+  assert.equal(debris.live - before, 40)
+  smoke.setRate(0)
+  smoke.roll([0, 2, 0], [10, 0, 0], [1, 1, 1], 3, 5, 1, 0.5)
+  smoke.step(1 / 60)
+  assert.equal(smoke.live, 0)
+})
+
+const AT = [0.1, 0.2, 0.35, 0.5, 0.8, 1]
+test('it clears in time to steer, and never lies over the lens', async () => {
+  const failed: string[] = []
+  for (const b of [...BREAKS, TORN]) {
+    const worst = AT.map(() => ({ runner: 0, runnerLost: 0, way: 0, wayLost: 0 }))
+    let lens = 0, most = 0, rolledLow = 0, last = 0, seen = 0
+    for (let seed = 1; seed <= 8; seed++) await play(b, seed, true, 1.4, (t, now, view) => {
+      most = Math.max(most, now.length)
+      for (const p of now) if (Math.hypot(p.at[0] - view.eye[0], p.at[1] - view.eye[1], p.at[2] - view.eye[2]) < p.r) lens = Math.max(lens, thick(p))
+      if (now.some((p) => thick(p) > 0.02)) last = Math.max(last, t)
+      if (Math.abs(t - 0.1) < 1e-6) { seen = Math.max(...now.map(thick)) }
+      if (Math.abs(t - 1) < 1e-6) rolledLow = Math.max(rolledLow, ...now.filter((p) => thick(p) > 0.02).map((p) => p.at[1] - (b.answers[0].struck[0].at[1] - 10)))
+      AT.forEach((at, i) => {
+        if (Math.abs(t - Math.round(at * 60) / 60) > 1e-6) return
+        const route = routePlaces(b, view)
+        assert.ok(route.length > 150, `${route.length} places of the way ahead are seen`)
+        const r = covered(now, view, runnerPlaces(view)), w = covered(now, view, route), m = worst[i]
+        m.runner = Math.max(m.runner, r.mean); m.runnerLost = Math.max(m.runnerLost, r.lost); m.way = Math.max(m.way, w.mean); m.wayLost = Math.max(m.wayLost, w.lost)
+      })
+    })
+    const pc = (v: number) => `${Math.round(v * 100)}%`
+    console.log(`${b.name}: ${most} puffs at most, lens ${pc(lens)}, last seen ${last.toFixed(2)} s; of the runner / the way ahead (and the share of each hidden by over a quarter)`)
+    AT.forEach((at, i) => console.log(`  ${at.toFixed(2)} s  ${pc(worst[i].runner)} (${pc(worst[i].runnerLost)})  ${pc(worst[i].way)} (${pc(worst[i].wayLost)})`))
+    const want = (ok: boolean, what: string) => { if (!ok) failed.push(`${b.name}: ${what}`) }
+    want(seen > 0.3, `no dust to see at a tenth of a second (${seen})`)
+    want(lens <= 0.05, `a puff of ${pc(lens)} over the lens`)
+    AT.forEach((at, i) => { const most = at >= 1 ? 0.1 : at >= 0.5 ? 0.35 : 1, m = worst[i]; want(Math.max(m.runner, m.runnerLost, m.way, m.wayLost) <= most, `too thick at ${at} s`) })
+    // (Wood leaves no haze.)
+    want(last > (b.name === 'shopfront' ? 0.45 : 1) && last < 1.35, `gone at ${last} s`)
+    want(rolledLow < 5, `the haze is ${rolledLow} cells over the floor at a second`)
+  }
+  assert.deepEqual(failed, [])
+})
+
+test('the clearing check sees a cloud that stays in the hole', async () => {
+  const b = BREAKS[1], smoke = await puffs(device, 'rgba16float'), view = viewAt(b, 0.5)
+  for (let i = 0; i < 6; i++) smoke.roll([view.runner[0] - 6, 158 + i * 2, view.runner[2] + (i % 2) * 2], [0, 0, 0], [0.8, 0.8, 0.8], 5, 5, 2, 0.6)
+  for (let i = 0; i < 30; i++) smoke.step(1 / 60)
+  assert.ok(covered(drawn(smoke, view), view, runnerPlaces(view)).lost > 0.35)
+})

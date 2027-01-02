@@ -629,6 +629,12 @@ export interface Puffs {
    * within a second where they are made, with no wind to carry them: the mist stays round the car in a closed bay.
    */
   paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
+  /**
+   * One puff of a broken wall's dust, sent off at `vel` (cells a second) and slowed by the air within a fifth of a second
+   * (#2969). `size` is its first radius in cells, `grow` how much that gains a second, `life` its seconds (it thins from
+   * just past half of them) and `cover` how much it hides at its thickest. No wind: it is as often inside a building.
+   */
+  roll(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], size: number, grow: number, life: number, cover: number): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1; optional 4th colour component scales opacity/size for translucent wet spray). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number] | readonly [number, number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
@@ -1424,6 +1430,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (worldRate <= 0) return
       if (cloud) puff(at, 1.5, rnd(1, 3), rnd(0, 2), { size: rnd(2, 3), grow: rnd(2.5, 4), life: rnd(0.55, 0.85), heat: 0, cool: 0, rise: 1, drag: 3, colour, cover: 0.24, wind: 0 })
       else puff(at, 0.3, 0, 0, { size: rnd(0.6, 1), grow: rnd(2.5, 4), life: rnd(0.28, 0.45), heat: 0, cool: 0, rise: 0.5, drag: 4, colour, cover: 0.42, wind: 0, drift: [vel[0] * 0.3, vel[1] * 0.3, vel[2] * 0.3] })
+    },
+    roll(at, vel, colour, size, grow, life, cover) {
+      if (worldRate <= 0) return
+      puff(at, 0.5, 2, 0, { size: size * rnd(0.85, 1.15), grow, life, heat: 0, cool: 0, rise: 1, drag: 4.5, colour, cover, wind: 0, drift: vel })
     },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
       if (worldRate <= 0) return

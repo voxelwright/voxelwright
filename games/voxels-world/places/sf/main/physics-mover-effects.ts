@@ -14,7 +14,7 @@ import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
-import type { Told } from '../../../../../engine/page/told.ts'
+import type { Struck, Told } from '../../../../../engine/page/told.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { FellStats, MoverBridgeDeps, MoverProxy, V3 } from './physics-bridge-contract.ts'
 
@@ -150,6 +150,114 @@ export function emitSettledPieceEffects(
   }
 }
 
+/** At most this many puffs and crumbs for all that powered runners broke in one answer of the mover (#2969). */
+export const IMPACT_PUFFS = 16, IMPACT_CRUMBS = 720
+/** How far over their soles the middle of someone on foot is, and how hard the heaviest wall on the line pushed back. */
+const MIDDLE = 10, HARDEST = 1800
+/** Pushed back less than this, it was a table and not a wall. */
+const SLIGHT = 250
+
+/** What someone on foot ran through: `out` the way they went, the hole from `near` to `far` along it and `half` to each side; its crumbs part at `mid`. */
+interface Hit { at: Struck['at']; out: V3; push: number; kind: number; near: number; far: number; half: number; mid: number }
+
+/** How far `p` is from where they met the wall: along their run, and to the side of it. */
+const offHit = (h: Hit, p: readonly number[]): [number, number] => {
+  const x = p[0] - h.at[0], z = p[2] - h.at[2]
+  return [x * h.out[0] + z * h.out[2], x * -h.out[2] + z * h.out[0]]
+}
+
+/** The breaks by powered runners among `struck`, hardest first, and which of them each row of `dust` is of. A car's are not theirs. */
+function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[]; of: (Hit | undefined)[] } {
+  const hits: Hit[] = []
+  for (const s of struck) {
+    const level = Math.hypot(s.way[0], s.way[2])
+    // (1: living, 4: it broke, 8: on foot.)
+    if (s.b !== 0 || (s.flags & 13) !== 13 || !(level > 0.5) || !(s.push > 0)) continue
+    hits.push({ at: s.at, out: [-s.way[0] / level, 0, -s.way[2] / level], push: s.push, kind: s.kindB, near: 1, far: 3, half: 3, mid: 0 })
+  }
+  hits.sort((a, b) => b.push - a.push)
+  const of = dust.map((d) => hits.find((h) => {
+    const [along, side] = offHit(h, d.at), up = d.at[1] - h.at[1]
+    return along > -4 && along < 14 && Math.abs(side) < 16 && up > -14 && up < 26
+  }))
+  const ends = new Map<Hit, [number, number]>()
+  dust.forEach((d, i) => {
+    const h = of[i]
+    if (!h) return
+    const [along, side] = offHit(h, d.at)
+    h.far = Math.max(h.far, Math.min(8, along))
+    const e = ends.get(h)
+    ends.set(h, e ? [Math.min(e[0], side), Math.max(e[1], side)] : [side, side])
+    // (How wide it is at its foot: what is torn off over their head does not move the dust on the floor.)
+    if (d.at[1] < h.at[1]) h.half = Math.max(h.half, Math.min(12, Math.abs(side)))
+  })
+  for (const [h, [from, to]] of ends) h.mid = (from + to) / 2
+  return { hits, of }
+}
+
+/**
+ * The dust of one break: it bursts from the sides of the hole and rolls away along the foot of the wall, on both faces, and
+ * never in the hole or on the way ahead. It stays low, under the eye that follows them through the hole. Thick for a
+ * third of a second, then a thin haze on the floor for one. Answers how many of `room` puffs are left.
+ */
+function rollImpactDust(smoke: Puffs, h: Hit, hue: (kind: number) => Float32Array, room: number): number {
+  const mat = h.kind & 15, c = hue(h.kind), wood = mat === 10, floor = h.at[1] - MIDDLE
+  if (mat === 11) return room
+  // (Greyer than the face: it is what was behind the paint, and dust of a pale wall's own colour is not seen before it.)
+  const colour: V3 = wood
+    ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
+    : [0.35 + 0.38 * c[0] ** 0.5, 0.35 + 0.38 * c[1] ** 0.5, 0.35 + 0.38 * c[2] ** 0.5]
+  const k = Math.sqrt(Math.min(1, h.push / HARDEST)) * (wood ? 0.85 : 1)
+  const one = (side: number, along: number, up: number, aside: number, on: number, size: number, grow: number, life: number, cover: number) => {
+    if (room <= 0) return
+    room--
+    const [ox, , oz] = h.out
+    smoke.roll([h.at[0] + ox * along - oz * side, floor + up, h.at[2] + oz * along + ox * side],
+      [ox * on - oz * aside, 0, oz * on + ox * aside], colour, size, grow, life, cover)
+  }
+  const slight = h.push < SLIGHT
+  for (const s of [-1, 1]) {
+    if (slight) { one(s * (h.half + 0.5), h.far, 5, s * 16, 8, 1.3, 4, 0.42, 0.34); continue }
+    // Along the foot of the wall, thickest: on their side of it, then on the far side.
+    one(s * (h.half + 2), h.near - 1.5, 2.5, s * 50 * k, -14 * k, 3.5 + 1.5 * k, 16 * k, 0.6, 0.85)
+    one(s * (h.half + 2), h.far + 2, 2.5, s * 46 * k, 30 * k, 3.5 + 1.5 * k, 16 * k, 0.6, 0.8)
+    // Off the sides of the hole, as the ring of the blow.
+    one(s * (h.half + 1.5), h.near - 1.5, 9, s * 40 * k, -10 * k, 2.5 + 1.5 * k, 15 * k, 0.42, 0.75)
+    if (wood) continue
+    // (High up it is gone before the eye comes by, a quarter of a second after them.)
+    one(s * (h.half + 0.5), h.near - 1.5, 14, s * 36 * k, -10 * k, 2.5 + k, 15 * k, 0.26, 0.75)
+    // What hangs over the floor when the rest has gone.
+    one(s * (h.half + 5), h.near - 3, 2, s * 50 * k, -14 * k, 5, 6, 1.25, 0.34)
+    one(s * (h.half + 5), h.far + 4, 2, s * 50 * k, 44 * k, 5, 6, 1.25, 0.34)
+  }
+  return room
+}
+
+/** What of a wall is thrown on with the runner: masonry, plaster, wood and glass. Metal keeps its own chips and sparks. */
+const IMPACT_STUFF: ReadonlySet<number> = new Set([2, 6, 7, 8, 9, 10, 11])
+const NO_HITS: ReturnType<typeof runnerHits> = { hits: [], of: [] }
+
+/** How many crumbs a row of dust throws by itself. */
+const crumbsOf = (mat: number, amount: number): number =>
+  mat === 10 ? Math.min(32, Math.max(6, amount * 3)) : mat === 11 ? Math.min(48, Math.max(10, amount * 3)) : Math.min(72, Math.max(3, amount) * 3) * 1.6
+
+/** The crumbs of a row of `h`, `share` of what it throws by itself: half of them as ever, and half on with the runner and off to their own side. */
+function throwImpactCrumbs(debris: Crumbs, h: Hit, d: Told['dust'][number], side: number, col: V3, share: number): void {
+  const mat = d.kind & 15, n = crumbsOf(mat, d.amount) * share, s = side * 26
+  const along: V3 = [h.out[0] * 55 - h.out[2] * s, 0, h.out[2] * 55 + h.out[0] * s]
+  if (mat === 10 || mat === 11) {
+    const edge = mat === 10 ? 0.24 : 0.14, lasts = mat === 10 ? 2.2 : 1.8, fast = mat === 10 ? 0.55 : 0.72, shard = mat === 10 ? 'splinter' : true
+    debris.burst(d.at, 1.3, Math.floor(n / 2), col, edge, lasts, fast, shard)
+    debris.burst(d.at, 1.3, Math.floor(n / 2), col, edge, lasts, 0.5, shard, along)
+    return
+  }
+  const own = col[0] * 0.21 + col[1] * 0.72 + col[2] * 0.07, pale = 0.16 + own * 0.3
+  const kept = Math.floor(n / 9.6)
+  if (kept > 0) debris.dust(d.at, d.kind, kept, col)
+  debris.burst(d.at, 1.8, Math.floor(n * 0.3), [pale, pale * 0.94, pale * 0.84], 0.34, 2.5, 0.5, false, along)
+  debris.burst(d.at, 1.6, Math.floor(n * 0.2), col, 0.28, 2.5, 0.5, 'splinter', along)
+}
+
 /** Emits material-specific dust, splinters, glass shards, and metal sparks for `told.dust`. */
 export function emitToldDustEffects(
   dust: Told['dust'],
@@ -159,15 +267,27 @@ export function emitToldDustEffects(
   debris: Crumbs,
   smoke: Puffs,
   fell: FellStats,
-  _struck?: Told['struck'],
-  _rupture?: boolean,
+  struck?: readonly Struck[],
+  rupture?: boolean,
 ): void {
+  const { hits, of } = rupture && struck?.length ? runnerHits(struck, dust) : NO_HITS
+  let room = IMPACT_PUFFS
+  for (const h of hits) room = rollImpactDust(smoke, h, hue, room)
+  let asked = 0
+  dust.forEach((d, i) => { if (of[i] && IMPACT_STUFF.has(d.kind & 15)) asked += crumbsOf(d.kind & 15, d.amount) })
+  const share = Math.min(1, IMPACT_CRUMBS / Math.max(1, asked))
+  let turn = 1
   const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
   let impactPuffs = 0
   let steelSparks = 0
-  for (const d of dust) {
-    const mat = d.kind & 15
-    if (d.kind === (5 | (1 << 8))) {
+  for (let i = 0; i < dust.length; i++) {
+    const d = dust[i], mat = d.kind & 15, hit = of[i]
+    if (hit && IMPACT_STUFF.has(mat)) {
+      const c = hue(d.kind), side = offHit(hit, d.at)[1] - hit.mid
+      turn = -turn
+      throwImpactCrumbs(debris, hit, d, Math.abs(side) < 1 ? turn : Math.sign(side),
+        mat === 11 ? [0.55 + c[0] * 0.45, 0.65 + c[1] * 0.35, 0.72 + c[2] * 0.28] : [c[0], c[1], c[2]], share)
+    } else if (d.kind === (5 | (1 << 8))) {
       debris.dust(d.at, d.kind, d.amount, [0.88, 0.9, 0.92])
     } else if (mat === 11) {
       const nearHulk = hulks.some(chunk => {
