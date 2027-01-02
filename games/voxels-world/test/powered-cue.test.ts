@@ -136,6 +136,8 @@ test('what ends the run ends it at once, before the next frame and in it', t => 
     ['death', s => { assert.ok(s.health.damage({ kind: 'police', amount: 1000 }, { x: 0, z: 0 })) }],
     ['a trip', s => { s.game.visiting = 1 }],
     ['into a car', s => { s.me.carEntryPose = { at: [...s.me.feet!.at], yaw: 0, walking: 0, running: 0, pace: 0, stride: 0 } as unknown as typeof s.me.carEntryPose }],
+    // (As the core tells of a body that holds on to a wall: turned, in its own answer.)
+    ['clinging to a wall', s => { const f = s.me.feet!; Object.defineProperty(s.me, 'feet', { configurable: true, get: () => ({ ...f, frame: [0, 0, Math.SQRT1_2, Math.SQRT1_2] }) }) }],
     ['no longer on foot', s => { s.me.walk(false) }],
   ]
   for (const [name, end] of ends) {

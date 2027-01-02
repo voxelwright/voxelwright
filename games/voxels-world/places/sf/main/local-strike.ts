@@ -151,7 +151,8 @@ export function localStrike(
   // (Through a step down too, while no strength is sent: a vault begun in it would end the hold.)
   me.powered = () => !!owner && pressed && advance.carried()
   if (rupture) me.barging = {
-    on: () => !!owner && pressed && advance.carried() && !lost(),
+    // (Whose down is not the world's any more has left the run, before the step that ends the hold is heard.)
+    on: () => !!owner && pressed && advance.carried() && !lost() && !me.feet?.frame,
     look(dt, feet, speed, yaw) {
       if (since !== null) since = since < 0 ? 0 : since + dt
       return { run, ...wayAhead((x, y, z) => core.world_stops?.(x, y, z) ?? 0, feet, speed, yaw), broke, since }
