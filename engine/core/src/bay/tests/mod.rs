@@ -8080,6 +8080,717 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
 }
 
 #[test]
+fn unmeasured_wide_street_returns_restore_pinched_sidewalks_without_breaking_alleys_or_good_kerbs() {
+    // Models the 511 Castro St (#3237) pattern where DataSF leaves a wide street unmeasured
+    // (`width == 0` in SW01) and the surveyed kerb hugs the storefront wall (0.3 m clearance,
+    // plus a narrow projecting bay that crosses the kerb line), while verifying:
+    //  1. Unmeasured wide street (>= 9 m) with pinched wall/bay gets curb returns (>= 1.5 m walk).
+    //  2. Unmeasured narrow alley (< 9 m, here 7.5 m) is NOT widened.
+    //  3. Explicitly measured narrow sidewalk (`1 <= width < 16`, here 12) is NOT widened.
+    //  4. Unmeasured wide street with an adequate setback (2.5 m) or a street pole on a wide
+    //     walk gets NO return (keeping surveyed good kerbs and crossings untouched).
+    let gw = 61i32; // 600 x 600 cells (60 m x 60 m)
+    let tw = 120i32;
+    let make_pack = |road_end_x: i32, wall_x: i32, bay: bool, pole: bool| {
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        for j in 0..tw {
+            for i in 0..tw {
+                let x = i * 5;
+                if x < road_end_x {
+                    cls[(j * tw + i) as usize] = ROAD;
+                }
+            }
+        }
+        // Main building along z = 120..480 facing -x toward the road (`wall_x..540`).
+        // Optional narrow 4 m bay at z = 280..320 jutting to `road_end_x - 2` (0.2 m roadward of kerb)
+        // so d = 10 sits closer to the bay's side wall than to the front face.
+        let verts = if bay {
+            vec![
+                [wall_x, 120, 3],
+                [wall_x, 280, 3],
+                [road_end_x - 2, 280, 3],
+                [road_end_x - 2, 320, 3],
+                [wall_x, 320, 3],
+                [wall_x, 480, 1],
+                [540, 480, 1],
+                [540, 120, 5],
+            ]
+        } else {
+            vec![
+                [wall_x, 120, 3],
+                [wall_x, 480, 1],
+                [540, 480, 1],
+                [540, 120, 5],
+            ]
+        };
+        let mut edge_len = vec![0.0f32; verts.len()];
+        for i in 0..verts.len() {
+            let a = verts[i];
+            let c = verts[(i + 1) % verts.len()];
+            edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+        }
+        let low_x = verts.iter().map(|v| v[0]).min().unwrap();
+        let buildings = vec![Building {
+            first: 0, count: verts.len(), wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [low_x, 120], high: [540, 480],
+            traits: BuildingTraits::default(),
+        }];
+        let pw = (gw * 10 + (1 << PATCH) - 1) >> PATCH;
+        let near = PatchIndex::build((pw * pw) as usize, |push| {
+            for z in 0..pw {
+                for x in 0..pw {
+                    push((z * pw + x) as usize, 0);
+                }
+            }
+        });
+        let (fixtures, fixtures_near) = if pole {
+            let px = road_end_x + 10;
+            let pz = 300;
+            let f = vec![[px, 100, pz, px, 140, pz, 2, 0]];
+            let p_idx = (((pz) >> PATCH).clamp(0, pw - 1) * pw + ((px) >> PATCH).clamp(0, pw - 1)) as usize;
+            let fn_idx = PatchIndex::build((pw * pw) as usize, |push| push(p_idx, 0));
+            (f, fn_idx)
+        } else {
+            (Vec::new(), PatchIndex::default())
+        };
+        let mut p = Pack {
+            cooked: false, gstep: 10, gw, gx0: 0, gz0: 0, ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0: 0, tz0: 0, top: vec![NONE; (tw * tw) as usize], class: cls,
+            tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+            generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+            near, stems: PatchIndex::default(), fixtures, fixtures_near,
+            walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+            returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+        };
+        clean_sidewalks(&mut p);
+        p
+    };
+    // Kerb oriented south -> north at x = kerb_x so LEFT normal is (+1, 0) = PAVEMENT (east) and RIGHT is ROAD (west).
+    let make_kerb = |kerb_x: i32, width: u8| Kerbs {
+        verts: vec![[kerb_x * 4, 560 * 4], [kerb_x * 4, 40 * 4]],
+        polys: vec![(0, 2)],
+        widths: vec![width, 0],
+        bx0: 0,
+        bz0: 0,
+        bw: 2,
+        bh: 2,
+        bucket_offsets: vec![0, 1, 2, 3, 4],
+        bucket_segs: vec![0, 0, 0, 0],
+        ..Default::default()
+    };
+
+    // 1. Unmeasured wide street (18 m carriageway, kerb at x = 260, wall at x = 263 = 0.3 m, plus bay at x = 258).
+    let mut wide = make_pack(260, 263, true, false);
+    let kb_wide = make_kerb(260, 0);
+    walk_widths::fit(&mut wide, &kb_wide);
+    assert!(!wide.returns.runs.is_empty(), "unmeasured wide street with pinched frontage must emit curb returns");
+    // Main storefront (z = 200): sidewalk must be restored across [248..262] (>= 1.5 m) while roadway at x = 230 stays ROAD.
+    for x in [250, 255, 260, 262] {
+        let sdf = wide.resolve_kerb_global(&kb_wide, x, 200);
+        assert_eq!(wide.surface_with_kerbs(x, 200, sdf).0 & 7, PAVEMENT, "expected restored PAVEMENT at x={x}, z=200");
+    }
+    assert_eq!(wide.surface_with_kerbs(230, 200, wide.resolve_kerb_global(&kb_wide, 230, 200)).0 & 7, ROAD);
+    // Narrow projecting bay crossing the kerb at z = 300 (wall at x = 258): must get full 1.6 m shift (PAVEMENT down to x = 245).
+    for x in [246, 250, 256] {
+        let sdf = wide.resolve_kerb_global(&kb_wide, x, 300);
+        assert_eq!(wide.surface_with_kerbs(x, 300, sdf).0 & 7, PAVEMENT, "expected bay-cleared PAVEMENT at x={x}, z=300");
+    }
+
+    // 2a. Unmeasured narrow alley (7.5 m carriageway: x = 185..260 with opposing surveyed kerb at x = 185) must NOT be widened.
+    let mut alley = make_pack(260, 263, false, false);
+    for j in 0..tw {
+        for i in 0..tw {
+            if i * 5 < 185 {
+                alley.class[(j * tw + i) as usize] = PAVEMENT;
+            }
+        }
+    }
+    let kb_alley = Kerbs {
+        verts: vec![
+            [260 * 4, 560 * 4], [260 * 4, 40 * 4],
+            [185 * 4, 40 * 4], [185 * 4, 560 * 4],
+        ],
+        polys: vec![(0, 2), (2, 2)],
+        widths: vec![0, 0, 0, 0],
+        bx0: 0,
+        bz0: 0,
+        bw: 2,
+        bh: 2,
+        bucket_offsets: vec![0, 2, 4, 6, 8],
+        bucket_segs: vec![0, 1 << 15, 0, 1 << 15, 0, 1 << 15, 0, 1 << 15],
+        ..Default::default()
+    };
+    alley.restored_sidewalk.clear();
+    clean_sidewalks(&mut alley);
+    walk_widths::fit(&mut alley, &kb_alley);
+    assert!(alley.returns.runs.is_empty(), "narrow 7.5 m alley with opposing kerb must not receive unmeasured curb returns");
+
+    // 2b. Unkerbed narrow alley (5.5 m carriageway: x = 205..260, PAVEMENT for x < 205) must NOT be widened.
+    let mut alley_unkerbed = make_pack(260, 263, false, false);
+    for j in 0..tw {
+        for i in 0..tw {
+            if i * 5 < 205 {
+                alley_unkerbed.class[(j * tw + i) as usize] = PAVEMENT;
+            }
+        }
+    }
+    alley_unkerbed.restored_sidewalk.clear();
+    clean_sidewalks(&mut alley_unkerbed);
+    walk_widths::fit(&mut alley_unkerbed, &kb_wide);
+    assert!(alley_unkerbed.returns.runs.is_empty(), "narrow 5.5 m unkerbed alley must not receive unmeasured curb returns");
+
+    // 3. Explicitly measured narrow sidewalk (`width = 12`, 1.2 m) on a wide street must NOT be widened.
+    let mut narrow_measured = make_pack(260, 263, false, false);
+    let kb_narrow = make_kerb(260, 12);
+    walk_widths::fit(&mut narrow_measured, &kb_narrow);
+    assert!(narrow_measured.returns.runs.is_empty(), "explicitly measured narrow (< 1.6 m) block must not be widened");
+
+    // 4. Unmeasured wide street with an adequate setback (2.5 m) and a street pole must stay untouched.
+    let mut good = make_pack(260, 285, false, true);
+    walk_widths::fit(&mut good, &kb_wide);
+    assert!(good.returns.runs.is_empty(), "surveyed good kerb / pole on unmeasured wide street must not shift");
+}
+
+#[test]
+fn unmeasured_wide_street_returns_reject_road_labeled_opposing_buildings_and_narrow_islands() {
+    // Regression for PR #3271 Round 1 blockers:
+    // 1. An unmeasured 4 m narrow alley whose opposing building footprint has `class == ROAD`
+    //    must NOT pass the >= 9 m carriageway guard.
+    // 2. An unmeasured street interrupted by a narrow 1.0–1.2 m pavement strip / island
+    //    between the old coarse probes (`d = 56` and `d = 67`) must NOT be stepped over.
+    let gw = 61i32;
+    let tw = 120i32;
+    let pw = (gw * 10 + (1 << PATCH) - 1) >> PATCH;
+    let make_kerb = |kerb_x: i32| Kerbs {
+        verts: vec![[kerb_x * 4, 560 * 4], [kerb_x * 4, 40 * 4]],
+        polys: vec![(0, 2)],
+        widths: vec![0, 0],
+        bx0: 0,
+        bz0: 0,
+        bw: 2,
+        bh: 2,
+        bucket_offsets: vec![0, 1, 2, 3, 4],
+        bucket_segs: vec![0, 0, 0, 0],
+        ..Default::default()
+    };
+
+    // Case 1: 4.0 m narrow alley (kerb at x = 260, east pinched building at x = 263..540,
+    // opposing west building at x = 100..220 whose footprint cells are still labeled `ROAD`).
+    {
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        for j in 0..tw {
+            for i in 0..tw {
+                if i * 5 < 260 {
+                    cls[(j * tw + i) as usize] = ROAD;
+                }
+            }
+        }
+        let verts = vec![
+            // Building 0: pinched east storefront
+            [263, 120, 3], [263, 480, 1], [540, 480, 1], [540, 120, 5],
+            // Building 1: opposing west building across a 4.0 m alley (x = 100..220)
+            [100, 120, 1], [100, 480, 1], [220, 480, 3], [220, 120, 5],
+        ];
+        let mut edge_len = vec![0.0f32; verts.len()];
+        for b in [0..4, 4..8] {
+            for i in b.clone() {
+                let a = verts[i];
+                let c = verts[if i + 1 == b.end { b.start } else { i + 1 }];
+                edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+            }
+        }
+        let buildings = vec![
+            Building {
+                first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+                has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [263, 120], high: [540, 480],
+                traits: BuildingTraits::default(),
+            },
+            Building {
+                first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
+                has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [100, 120], high: [220, 480],
+                traits: BuildingTraits::default(),
+            },
+        ];
+        let near = PatchIndex::build((pw * pw) as usize, |push| {
+            for z in 0..pw {
+                for x in 0..pw {
+                    push((z * pw + x) as usize, 0);
+                    push((z * pw + x) as usize, 1);
+                }
+            }
+        });
+        let mut p = Pack {
+            cooked: false, gstep: 10, gw, gx0: 0, gz0: 0, ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0: 0, tz0: 0, top: vec![NONE; (tw * tw) as usize], class: cls,
+            tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+            generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+            near, stems: PatchIndex::default(), fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+            returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+        };
+        clean_sidewalks(&mut p);
+        let kb = make_kerb(260);
+        walk_widths::fit(&mut p, &kb);
+        assert!(
+            p.returns.runs.is_empty(),
+            "4 m narrow alley with ROAD-labeled opposing building must not receive unmeasured returns (got {})",
+            p.returns.runs.len()
+        );
+    }
+
+    // Case 2: Unmeasured street with a 1.0 m pavement island (x = 195..205, cells i = 39..=40)
+    // placed right between the old coarse probes d = 56 (x = 205) and d = 67 (x = 194) for kerb at x = 261.
+    {
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        for j in 0..tw {
+            for i in 0..tw {
+                let x = i * 5;
+                if x < 261 && !(195..205).contains(&x) {
+                    cls[(j * tw + i) as usize] = ROAD;
+                }
+            }
+        }
+        let verts = vec![[264, 120, 3], [264, 480, 1], [540, 480, 1], [540, 120, 5]];
+        let mut edge_len = vec![0.0f32; verts.len()];
+        for i in 0..verts.len() {
+            let a = verts[i];
+            let c = verts[(i + 1) % verts.len()];
+            edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+        }
+        let buildings = vec![Building {
+            first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [264, 120], high: [540, 480],
+            traits: BuildingTraits::default(),
+        }];
+        let near = PatchIndex::build((pw * pw) as usize, |push| {
+            for z in 0..pw {
+                for x in 0..pw {
+                    push((z * pw + x) as usize, 0);
+                }
+            }
+        });
+        let mut p = Pack {
+            cooked: false, gstep: 10, gw, gx0: 0, gz0: 0, ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0: 0, tz0: 0, top: vec![NONE; (tw * tw) as usize], class: cls,
+            tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+            generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+            near, stems: PatchIndex::default(), fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+            returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+        };
+        clean_sidewalks(&mut p);
+        let kb = make_kerb(261);
+        walk_widths::fit(&mut p, &kb);
+        assert!(
+            p.returns.runs.is_empty(),
+            "narrow pavement island interrupting the 9 m carriageway must reject unmeasured returns (got {})",
+            p.returns.runs.len()
+        );
+    }
+}
+
+#[test]
+fn unmeasured_wide_street_returns_bridge_short_recesses_and_match_across_tile_seams() {
+    // Regression for PR #3271 Round 1 Blocker 3 (scalloped kerb on 500 block Castro St):
+    // 1. Along a pinched unmeasured wide street with a 4.5 m recess between two storefronts
+    //    (e.g. a setback doorway/vestibule where raw depth dips 14 -> 4 -> 14), the return
+    //    profile stays flat at 14 instead of scalloping down and back up.
+    // 2. A genuine wide setback (12 m) is NOT bridged flat.
+    // 3. Two adjacent tiles sharing the kerb across a tile seam agree on `return_offset`
+    //    at the seam when a bridged recess sits near or across the boundary.
+    let make_street = |gz0: i32, b_lo: i32, b_hi: i32, recess_lo: i32, recess_hi: i32| {
+        let gw = 61i32; // 600 x 600 cells
+        let tw = 152i32; // 600 + 2*80 collar = 760 cells (5-cell tstep)
+        let tx0 = -80i32;
+        let tz0 = gz0 - 80;
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        for j in 0..tw {
+            for i in 0..tw {
+                if tx0 + i * 5 < 260 {
+                    cls[(j * tw + i) as usize] = ROAD;
+                }
+            }
+        }
+        // Two pinched storefronts at x = 263 (depth 14) flanking a recessed storefront at x = 272 (depth 4).
+        let verts = vec![
+            // Building 0: z = b_lo..recess_lo, wall at x = 263
+            [263, b_lo, 3], [263, recess_lo, 1], [500, recess_lo, 1], [500, b_lo, 5],
+            // Building 1: z = recess_lo..recess_hi, recessed wall at x = 272
+            [272, recess_lo, 3], [272, recess_hi, 1], [500, recess_hi, 1], [500, recess_lo, 5],
+            // Building 2: z = recess_hi..b_hi, wall at x = 263
+            [263, recess_hi, 3], [263, b_hi, 1], [500, b_hi, 1], [500, recess_hi, 5],
+        ];
+        let mut edge_len = vec![0.0f32; verts.len()];
+        for b in [0..4, 4..8, 8..12] {
+            for i in b.clone() {
+                let a = verts[i];
+                let c = verts[if i + 1 == b.end { b.start } else { i + 1 }];
+                edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+            }
+        }
+        let buildings = vec![
+            Building {
+                first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+                has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [263, b_lo], high: [500, recess_lo],
+                traits: BuildingTraits::default(),
+            },
+            Building {
+                first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
+                has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [272, recess_lo], high: [500, recess_hi],
+                traits: BuildingTraits::default(),
+            },
+            Building {
+                first: 8, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 3, base: 100,
+                has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [263, recess_hi], high: [500, b_hi],
+                traits: BuildingTraits::default(),
+            },
+        ];
+        let pw = (gw * 10 + (1 << PATCH) - 1) >> PATCH;
+        let near = PatchIndex::build((pw * pw) as usize, |push| {
+            for z in 0..pw {
+                for x in 0..pw {
+                    for bi in 0..3u32 {
+                        push((z * pw + x) as usize, bi);
+                    }
+                }
+            }
+        });
+        let mut p = Pack {
+            cooked: false, gstep: 10, gw, gx0: 0, gz0, ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0, tz0, top: vec![NONE; (tw * tw) as usize], class: cls,
+            tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+            generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+            near, stems: PatchIndex::default(), fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+            returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+        };
+        clean_sidewalks(&mut p);
+        p
+    };
+    let kb = Kerbs {
+        verts: vec![[260 * 4, 1160 * 4], [260 * 4, 40 * 4]],
+        polys: vec![(0, 2)],
+        widths: vec![0, 0],
+        bx0: 0,
+        bz0: 0,
+        bw: 2,
+        bh: 4,
+        bucket_offsets: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+        bucket_segs: vec![0; 8],
+        ..Default::default()
+    };
+
+    // 1. Short 4.5 m recess (z = 275..320) between two 14-cell storefronts stays flat at 14.
+    let mut short = make_street(0, 100, 500, 275, 320);
+    walk_widths::fit(&mut short, &kb);
+    for z in (150..=450).step_by(5) {
+        let off = short.return_offset(260.0, z as f32, 0.0);
+        assert!(
+            off >= 13.5,
+            "4.5 m recess must be bridged smoothly without scalloping (z={z}, offset={off})"
+        );
+    }
+
+    // 2. Wide 12 m setback (z = 240..360) is NOT bridged flat to 14 in its middle.
+    let mut wide_recess = make_street(0, 100, 500, 240, 360);
+    walk_widths::fit(&mut wide_recess, &kb);
+    let mid_off = wide_recess.return_offset(260.0, 300.0, 0.0);
+    assert!(
+        mid_off <= 6.5,
+        "12 m setback must not be over-bridged (z=300, offset={mid_off})"
+    );
+
+    // 3. Tile seam agreement: two adjacent tiles meeting at z = 600 (south tile gz0 = 0..600,
+    //    north tile gz0 = 600..1200) with a 4.5 m recess straddling the seam (z = 575..620).
+    let mut tile_a = make_street(0, 400, 800, 575, 620);
+    let mut tile_b = make_street(600, 400, 800, 575, 620);
+    walk_widths::fit(&mut tile_a, &kb);
+    walk_widths::fit(&mut tile_b, &kb);
+    for z in (580..=620).step_by(2) {
+        let oa = tile_a.return_offset(260.0, z as f32, 0.0);
+        let ob = tile_b.return_offset(260.0, z as f32, 0.0);
+        assert!(
+            (oa - ob).abs() < 1e-4,
+            "adjacent tiles must agree across the z=600 seam (z={z}: tile_a={oa}, tile_b={ob})"
+        );
+    }
+}
+
+#[test]
+fn unmeasured_wide_street_returns_match_across_parallel_tile_seams() {
+    // Regression for PR #3271 Round 2 blocker:
+    // Adjacent tiles meeting at z = 600 (tile A: gz0 = 0..600 with 80-cell collar to z = 680;
+    // tile B: gz0 = 600..1200 with 80-cell collar to z = 520) must agree identically when:
+    // 1. An unmeasured kerb runs parallel to the seam 0.3 m inside tile B (z = 603) facing -z
+    //    across an 8.5 m (85-cell) carriageway to an opposing surveyed kerb at z = 518 (beyond
+    //    tile B's 80-cell collar at z = 520).
+    // 2. The same parallel kerb faces an unkerbed grass strip at z = 515 (88 cells away, beyond
+    //    tile B's 80-cell collar).
+    // 3. An unmeasured wide street kerb runs parallel 1.5 m inside tile A (z = 585) facing -z
+    //    away from tile B (within KERB_REACH = 18 of the seam).
+    // 4. A perpendicular kerb crossing z = 600 has an obstruction 150 cells down the block in
+    //    tile B and a prior pinched building + obstruction before tile B's collar.
+    let make_parallel_tile = |gz0: i32, kerb_z: i32, opp_end_z: i32, opp_class: u8| {
+        let gw = 61i32; // 600 x 600 cells
+        let tw = 152i32; // 600 + 2*80 collar = 760 cells (tstep = 5)
+        let tx0 = -80i32;
+        let tz0 = gz0 - 80;
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        for j in 0..tw {
+            let z = tz0 + j * 5;
+            let c = if z < opp_end_z {
+                opp_class
+            } else if z < kerb_z {
+                ROAD
+            } else {
+                PAVEMENT
+            };
+            for i in 0..tw {
+                cls[(j * tw + i) as usize] = c;
+            }
+        }
+        // Pinched storefront 0.3 m behind the kerb (z = kerb_z + 3 .. kerb_z + 180)
+        let wall_z = kerb_z + 3;
+        let verts = vec![
+            [120, wall_z, 3],
+            [480, wall_z, 1],
+            [480, wall_z + 180, 1],
+            [120, wall_z + 180, 5],
+        ];
+        let mut edge_len = vec![0.0f32; 4];
+        for i in 0..4 {
+            let a = verts[i];
+            let c = verts[(i + 1) % 4];
+            edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+        }
+        let buildings = vec![Building {
+            first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 200,
+            low: [120, wall_z], high: [480, wall_z + 180], traits: BuildingTraits::default(),
+        }];
+        let pw = (gw * 10 + (1 << PATCH) - 1) >> PATCH;
+        let near = PatchIndex::build((pw * pw) as usize, |push| {
+            for z in 0..pw {
+                for x in 0..pw {
+                    push((z * pw + x) as usize, 0);
+                }
+            }
+        });
+        let mut p = Pack {
+            cooked: false, gstep: 10, gw, gx0: 0, gz0, ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0, tz0, top: vec![NONE; (tw * tw) as usize], class: cls,
+            tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+            generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+            near, stems: PatchIndex::default(), fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+            returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+            lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+        };
+        clean_sidewalks(&mut p);
+        p
+    };
+
+    // Main kerb at z = 603 oriented west -> east so LEFT normal is (0, +1) = PAVEMENT (+z), RIGHT is ROAD (-z).
+    // Optional opposing kerb at z = 518 oriented east -> west so LEFT normal is (0, -1) = PAVEMENT (-z).
+    let make_parallel_kerbs = |kerb_z: i32, opp_z: Option<i32>| {
+        let mut verts = vec![[40 * 4, kerb_z * 4], [560 * 4, kerb_z * 4]];
+        let mut polys = vec![(0u32, 2u32)];
+        let mut widths = vec![0u8, 0];
+        let mut bucket_segs = Vec::new();
+        if let Some(oz) = opp_z {
+            verts.push([560 * 4, oz * 4]);
+            verts.push([40 * 4, oz * 4]);
+            polys.push((2u32, 2u32));
+            widths.extend([0u8, 0]);
+        }
+        let mut bucket_offsets = vec![0u32];
+        for _ in 0..8 {
+            bucket_segs.push(0u32);
+            if opp_z.is_some() {
+                bucket_segs.push(1u32 << 15);
+            }
+            bucket_offsets.push(bucket_segs.len() as u32);
+        }
+        Kerbs {
+            verts, polys, widths, bx0: 0, bz0: 0, bw: 2, bh: 4, bucket_offsets, bucket_segs,
+            ..Default::default()
+        }
+    };
+
+    // Case 1: 8.5 m carriageway (z = 518..603) with opposing surveyed kerb at z = 518 (beyond tile B's collar at z = 520).
+    {
+        let kb = make_parallel_kerbs(603, Some(518));
+        let mut tile_a = make_parallel_tile(0, 603, 518, PAVEMENT);
+        let mut tile_b = make_parallel_tile(600, 603, 518, PAVEMENT);
+        walk_widths::fit(&mut tile_a, &kb);
+        walk_widths::fit(&mut tile_b, &kb);
+        for x in (160..=440).step_by(10) {
+            let hit = kb.signed_distance_within(x as f32 + 0.5, 600.5, KERB_REACH).unwrap();
+            let oa = tile_a.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            let ob = tile_b.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            assert!(
+                (oa - ob).abs() < 1e-4,
+                "parallel seam (opposing kerb at 8.5 m) mismatch at x={x}: tile_a={oa}, tile_b={ob}"
+            );
+            assert_eq!(oa, 0.0, "8.5 m street with opposing kerb must not emit returns at x={x}");
+            let sa = tile_a.surface_with_kerbs(x, 600, tile_a.resolve_kerb_global(&kb, x, 600)).0 & 7;
+            let sb = tile_b.surface_with_kerbs(x, 600, tile_b.resolve_kerb_global(&kb, x, 600)).0 & 7;
+            assert_eq!(sa, sb, "road/sidewalk seam flip at x={x}: tile_a={sa}, tile_b={sb}");
+        }
+    }
+
+    // Case 2: Unkerbed grass strip at z = 515 (88 cells from kerb at z = 603, beyond tile B's collar).
+    {
+        let kb = make_parallel_kerbs(603, None);
+        let mut tile_a = make_parallel_tile(0, 603, 515, GRASS_HERE);
+        let mut tile_b = make_parallel_tile(600, 603, 515, GRASS_HERE);
+        walk_widths::fit(&mut tile_a, &kb);
+        walk_widths::fit(&mut tile_b, &kb);
+        for x in (160..=440).step_by(10) {
+            let hit = kb.signed_distance_within(x as f32 + 0.5, 600.5, KERB_REACH).unwrap();
+            let oa = tile_a.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            let ob = tile_b.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            assert!(
+                (oa - ob).abs() < 1e-4,
+                "parallel seam (grass beyond collar at 8.8 m) mismatch at x={x}: tile_a={oa}, tile_b={ob}"
+            );
+            let sa = tile_a.surface_with_kerbs(x, 600, tile_a.resolve_kerb_global(&kb, x, 600)).0 & 7;
+            let sb = tile_b.surface_with_kerbs(x, 600, tile_b.resolve_kerb_global(&kb, x, 600)).0 & 7;
+            assert_eq!(sa, sb, "road/sidewalk seam flip (grass beyond collar) at x={x}: tile_a={sa}, tile_b={sb}");
+        }
+    }
+
+    // Case 3: Wide street kerb parallel 1.5 m inside tile A (z = 585) facing -z away from tile B (within KERB_REACH = 18).
+    {
+        let kb = make_parallel_kerbs(585, None);
+        let mut tile_a = make_parallel_tile(0, 585, 300, PAVEMENT);
+        let mut tile_b = make_parallel_tile(600, 585, 300, PAVEMENT);
+        walk_widths::fit(&mut tile_a, &kb);
+        walk_widths::fit(&mut tile_b, &kb);
+        for x in (160..=440).step_by(10) {
+            let hit = kb.signed_distance_within(x as f32 + 0.5, 600.5, KERB_REACH).unwrap();
+            let oa = tile_a.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            let ob = tile_b.return_offset(x as f32 + 0.5, 600.5, hit.signed);
+            assert!(
+                oa >= 13.5 && (oa - ob).abs() < 1e-4,
+                "parallel seam (wide street 1.5 m inside tile A) mismatch at x={x}: tile_a={oa}, tile_b={ob}"
+            );
+        }
+    }
+
+    // Case 4: Perpendicular kerb crossing z = 600 with an obstruction 150 cells down the block (z = 750)
+    // and an earlier pinched building (z = 480..515) + obstruction (z = 560) before/near tile B's collar.
+    {
+        let make_perp = |gz0: i32| {
+            let gw = 61i32;
+            let tw = 152i32;
+            let tx0 = -80i32;
+            let tz0 = gz0 - 80;
+            let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+            for j in 0..tw {
+                let z = tz0 + j * 5;
+                for i in 0..tw {
+                    let x = tx0 + i * 5;
+                    // Road for x < 260, except narrow obstructions at z = 560..565 and z = 750..755.
+                    let blocked = (560..565).contains(&z) || (750..755).contains(&z);
+                    if x < 260 && !(blocked && (210..235).contains(&x)) {
+                        cls[(j * tw + i) as usize] = ROAD;
+                    }
+                }
+            }
+            let verts = vec![
+                // Earlier pinched building outside tile B's ±70 window (z = 480..515)
+                [263, 480, 3], [263, 515, 1], [500, 515, 1], [500, 480, 5],
+                // Main pinched frontage crossing z = 600 and running to the z = 750 obstruction
+                [263, 580, 3], [263, 745, 1], [500, 745, 1], [500, 580, 5],
+            ];
+            let mut edge_len = vec![0.0f32; verts.len()];
+            for b in [0..4, 4..8] {
+                for i in b.clone() {
+                    let a = verts[i];
+                    let c = verts[if i + 1 == b.end { b.start } else { i + 1 }];
+                    edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+                }
+            }
+            let buildings = vec![
+                Building {
+                    first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                    storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+                    has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [263, 480], high: [500, 515],
+                    traits: BuildingTraits::default(),
+                },
+                Building {
+                    first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                    storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
+                    has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [263, 580], high: [500, 745],
+                    traits: BuildingTraits::default(),
+                },
+            ];
+            let pw = (gw * 10 + (1 << PATCH) - 1) >> PATCH;
+            let near = PatchIndex::build((pw * pw) as usize, |push| {
+                for z in 0..pw {
+                    for x in 0..pw {
+                        push((z * pw + x) as usize, 0);
+                        push((z * pw + x) as usize, 1);
+                    }
+                }
+            });
+            let mut p = Pack {
+                cooked: false, gstep: 10, gw, gx0: 0, gz0, ground: vec![100; (gw * gw) as usize],
+                tstep: 5, tw, tx0, tz0, top: vec![NONE; (tw * tw) as usize], class: cls,
+                tint: vec![grey(5); (tw * tw) as usize], under_leaf_road: Vec::new(), walls: Vec::new(),
+                generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+                near, stems: PatchIndex::default(), fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+                walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(),
+                returns: Default::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(),
+                walk_edits: Vec::new(), lot_edits: Default::default(), pw,
+                lows: vec![100; 16], highs: vec![200; 16], bw: 4, roofs: Vec::new(), roof_boxes: Vec::new(),
+            };
+            clean_sidewalks(&mut p);
+            p
+        };
+        let kb = Kerbs {
+            verts: vec![[260 * 4, 1160 * 4], [260 * 4, 40 * 4]],
+            polys: vec![(0, 2)],
+            widths: vec![0, 0],
+            bx0: 0, bz0: 0, bw: 2, bh: 4,
+            bucket_offsets: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+            bucket_segs: vec![0; 8],
+            ..Default::default()
+        };
+        let mut tile_a = make_perp(0);
+        let mut tile_b = make_perp(600);
+        walk_widths::fit(&mut tile_a, &kb);
+        walk_widths::fit(&mut tile_b, &kb);
+        for z in (565..=620).step_by(2) {
+            let oa = tile_a.return_offset(260.0, z as f32, 0.0);
+            let ob = tile_b.return_offset(260.0, z as f32, 0.0);
+            assert!(
+                (oa - ob).abs() < 1e-4,
+                "perpendicular seam (start-order + far-end blend) mismatch at z={z}: tile_a={oa}, tile_b={ob}"
+            );
+        }
+    }
+}
+
+#[test]
 fn place_local_origin_matches_pack_coordinates_cell_for_cell() {
     use crate::world_source::{self, StreamedPackSource, VoxelWorldSource};
     reset();
