@@ -16,7 +16,7 @@ import { isDeepStrictEqual } from 'node:util'
 const OUTER = /^(?:VW_DATA_ROOT$|VW_HEAVY_|VW_WORKBENCH_|ENGINE_TURN|ENGINE_QUIET|ENGINE_GPU$|ENGINE_IGPU_TURNS$)/
 const scrub = () => { for (const k of Object.keys(process.env)) if (OUTER.test(k)) delete process.env[k] }
 scrub()
-const { DATA_ROOT, blockedReadyBehind, classifyGpuTurns, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } = await import('../heavy.ts')
+const { DATA_ROOT, blockedReadyBehind, classifyGpuTurns, explainWait, findJobOverlaps, findWindowOverlaps, formatOutsideGpu, formatOutsideQueue, formatWhere, mayStart, outsideGpuNote, outsideGpuProcs, outsideNoiseNote, outsideQueueProcs, parseDurationMs, parseTimeMs, ramBudget, ramCommandKey, ramHistoryMb, ramOverReserveAdvice, readLoad1m, readProcSnapshot, submitBudgetAdvice, submitRamAdvice, submitVramAdvice, summarizeQueueStats, treeRamMb } = await import('../heavy.ts')
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.ts')
@@ -902,7 +902,8 @@ try {
     await begun(file, 'early')
     heavy(env, ['cancel', job.id])
     const [e] = await logged(home, 1)
-    submit(env, ['cpu', '--label', 'early', '--', 'true'])
+    // (The same command: another one has no part in its history.)
+    heavy(env, ['cancel', submit(env, ['cpu', '--label', 'early', ...marker(file, 'early', 60_000)]).id])
     const next = (await logged(home, 2))[1]
     check(e?.how === 'cancelled' && !e.peakRamMb && next?.ramMb === 3072 && next.ramSource === 'default', `a job cancelled at once does not size the next run (${e?.peakRamMb} MB, then ${next?.ramMb} MB by ${next?.ramSource})`)
   }
@@ -2578,21 +2579,22 @@ try {
     mkdirSync(dir, { recursive: true })
     const past = (id, ramMb, peakRamMb, more) => ({ id, cls: 'cpu', kind: 'cpu', label: id, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb, peakRamMb, ...more })
     const write = (...jobs) => appendFileSync(logFile, jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
-    write(past('probe', 9000, 4200), past('tight', 9900, 8947))
+    // (`plain` is apart from `probe`, whose run just below may be logged, and so be its command's history, before the next is submitted.)
+    write(past('probe', 9000, 4200), past('tight', 9900, 8947), past('plain', 9000, 4200))
 
     const quick = ['--', process.execPath, '-e', '0'], told = heavy(env, ['submit', 'cpu', '--ram', '9000', '--label', 'probe', ...quick])
     let job = null
     try { job = JSON.parse(told.stdout) } catch { /* said below */ }
     check(isDeepStrictEqual(Object.keys(job ?? {}), ['id', 'runnerPid', 'position', 'log']), `submit still prints its job alone on stdout (${told.stdout.trim()})`)
     check(told.stderr === 'heavy: note: --ram 9000 MB for cpu probe is 2.1x its recent peak (4200 MB); omit --ram to auto-size or pass --ram 5100\n', `and the note on stderr (${told.stderr.trim()})`)
-    const quiet = [['--label', 'probe'], ['--label', 'new'], ['--ram', '9900', '--label', 'tight'], ['--ram', '6000', '--label', 'first']].map((flags) => heavy(env, ['submit', 'cpu', ...flags, ...quick]))
+    const quiet = [['--label', 'plain'], ['--label', 'new'], ['--ram', '9900', '--label', 'tight'], ['--ram', '6000', '--label', 'first']].map((flags) => heavy(env, ['submit', 'cpu', ...flags, ...quick]))
     check(quiet.every((r) => r.code === 0 && r.stderr === '' && JSON.parse(r.stdout).id), 'without --ram, near the peak (also far over the default), or under twice the default with no history, there is no note')
-    await logged(home, 7)
+    await logged(home, 8)
     // (A ticket may go just after its log line: only a new one counts.)
     const files = () => [join(dir, 'tickets'), join(home, '.cache', 'vw-heavy')].flatMap((d) => readdirSync(d)), before = new Set(files())
     for (const mb of ['Infinity', '-Infinity', 'NaN', '-1', 'abc']) {
       const r = heavy(env, ['submit', 'cpu', `--ram=${mb}`, '--label', 'bad', ...quick])
-      check(r.code === 1 && r.stdout === '' && /^heavy: --ram must be a non-negative number of MB, not "[^"]+"\n$/.test(r.stderr) && files().every((f) => before.has(f)) && log(home).length === 7, `--ram ${mb} is refused and queues nothing (${r.stderr.trim()})`)
+      check(r.code === 1 && r.stdout === '' && /^heavy: --ram must be a non-negative number of MB, not "[^"]+"\n$/.test(r.stderr) && files().every((f) => before.has(f)) && log(home).length === 8, `--ram ${mb} is refused and queues nothing (${r.stderr.trim()})`)
     }
     const source = (r) => { const e = log(home).find((o) => o.id === JSON.parse(r.stdout).id); return `${e?.ramSource} ${e?.ramMb}` }
     const sources = [told, ...quiet].map(source).join()
@@ -2606,7 +2608,7 @@ try {
     const write = (jobs) => writeFileSync(join(dir, 'log.jsonl'), jobs.map((e) => `${JSON.stringify(e)}\n`).join(''))
     const legacy = past('legacy', 6000, 1555), tight = past('tight', 9900, 8947, { ramSource: 'flag' })
     write([
-      past('flag', 9000, 4390, { ramSource: 'flag' }), past('bare', 9000, 4390, { ramSource: 'flag', label: '' }), past('history', 8000, 4000, { ramSource: 'history' }),
+      past('flag', 9000, 4390, { ramSource: 'flag' }), past('bare', 9000, 4390, { ramSource: 'flag', label: '' }), past('history', 8000, 4000, { ramSource: 'history' }), past('unnamed', 8000, 4000, { ramSource: 'history', label: '' }),
       past('default', 3072, 700, { ramSource: 'default' }), past('guess', 3072, 700, { ramSource: 'default', label: '' }), legacy, tight, past('over', 1000, 1500, { ramSource: 'flag' }),
       past('failed', 9000, 100, { ramSource: 'flag', code: 3, how: 'failed' }), past('odd', 9000, 100, { ramSource: 'flag', how: 'cancelled' }),
     ])
@@ -2614,7 +2616,8 @@ try {
     for (const [id, want] of [
       ['flag', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; omit --ram to auto-size or pass --ram 5300)'],
       ['bare', '9000 MB RAM (--ram), peaked at 4390 MB (4610 MB unused; pass --ram 5300)'],
-      ['history', '8000 MB RAM, peaked at 4000 MB (4000 MB unused; future runs with --label history auto-size from recent peaks, or pass --ram 4800)'],
+      ['history', '8000 MB RAM (history), peaked at 4000 MB (4000 MB unused; from recent peaks of --label history; pass --ram 4800 or use a distinct --label if the workload changed)'],
+      ['unnamed', '8000 MB RAM (history), peaked at 4000 MB (4000 MB unused; pass --ram 4800 or use a distinct --label if the workload changed)'],
       ['default', '3072 MB RAM, peaked at 700 MB (2372 MB unused; future runs with --label default auto-size from recent peaks, or pass --ram 900)'],
       ['guess', '3072 MB RAM, peaked at 700 MB (2372 MB unused; pass --ram 900 or a --label to auto-size)'],
       ['legacy', '6000 MB RAM, peaked at 1555 MB (4445 MB unused; future runs with --label legacy auto-size from recent peaks, or pass --ram 1900)'],
@@ -2632,6 +2635,86 @@ try {
     write([legacy])
     const old = stats()
     check(old.json.explicitFlagOverReservedMb === 0 && old.json.missingRamSource === 1 && old.text.includes('6000 MB reserved, 1555 MB summed peaks\n') && old.text.trimEnd().endsWith('(6000 MB reserved, 1555 MB peak)'), 'the text for old logs is as it was')
+  }
+
+  // ── A label is often a ticket's, over many commands (#3004): a job is sized by runs of its own command, never another's ──
+  {
+    const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
+    for (const [want, ...commands] of [
+      ['node engine/test/sf-map.mjs', ['node', 'engine/test/sf-map.mjs', '--dist', '/tmp/a'], [process.execPath, 'engine/test/sf-map.mjs', '--dist', '/tmp/b'], ['/usr/bin/node', '--import', './hook.mjs', '--max-old-space-size=4096', 'engine/test/sf-map.mjs', '-e', 'x'],
+        ['node', '-r', './a.cjs', '--env_file', '.env', '--max-old-space-size', '4096', '--', 'engine/test/sf-map.mjs'], ['node', '--test', '--test-name-pattern', 'map', 'engine/test/sf-map.mjs'],
+        ['env', '-i', '-u', 'HOME', '--chdir=/tmp', 'A=1', 'B=x=y', 'node', 'engine/test/sf-map.mjs'], ['env', '-C', '/tmp', '--', 'A=1', 'timeout', '-k', '15s', '--signal=TERM', '-v', '200s', 'nice', '-n', '10', 'nohup', 'node', 'engine/test/sf-map.mjs'],
+        ['timeout', '--foreground', '--', '9', 'nice', '-19', 'nice', '--adjustment=5', '/usr/bin/env', 'node', 'engine/test/sf-map.mjs']],
+      ['node /x/ferry.ts', ['node', '/x/ferry.ts']],
+      ['node -e a()', ['node', '-e', 'a()'], ['node', '--input-type=module', '--eval=a()'], ['node', '--eval', 'a()', 'engine/test/sf-map.mjs']],
+      ['node -e b()', ['node', '-e', 'b()']],
+      ['node -p a()', ['node', '-p', 'a()'], ['node', '--print', 'a()'], ['node', '-pe', 'a()']],
+      ['node --test', ['node', '--test']], ['node --run build', ['node', '--run', 'build']], ['node', ['node'], ['node', '--import']],
+      ['npm --prefix engine run core', ['npm', '--prefix', 'engine', 'run', 'core'], ['npm', '--prefix=engine', '-s', 'run', '--silent', 'core', '--', '--lib'], ['npm', 'run', 'core', '--prefix', 'engine'], ['npm', '-C', 'engine', '--loglevel', 'warn', 'run', 'core']],
+      ['npm --prefix engine run check', ['npm', '--prefix', 'engine', 'run', 'check', '--', '--changed']], ['npm --prefix services/site run check', ['npm', '--prefix', 'services/site', 'run', 'check']],
+      ['npm run check', ['npm', 'run', 'check', '--', '--prefix', 'engine'], ['npm', '--no-audit', '--loglevel=warn', 'run', 'check']],
+      ['npm --prefix services/deploy test', ['npm', '--prefix', 'services/deploy', 'test', 'one.mjs']], ['npm ci', ['npm', 'ci']], ['npm', ['npm'], ['npm', '--prefix']],
+      ['pnpm --prefix kits run-script build', ['pnpm', '--dir', 'kits', 'run-script', 'build', '--dir', 'theirs']], ['yarn --workspace site test', ['yarn', '--workspace', 'site', 'test']],
+      ['cargo test', ['cargo', 'test', '--lib'], ['cargo', '+1.96', 'test', 'sky'], ['cargo', '-q', '--color', 'never', '--manifest-path', 'engine/core/Cargo.toml', '--config=x', 'test']], ['cargo clippy', ['cargo', 'clippy']], ['cargo', ['cargo'], ['cargo', '+1.96'], ['cargo', '--color']],
+      ['bash script.sh', ['bash', 'script.sh', '-c'], ['/bin/bash', '-eu', '-o', 'pipefail', '+o', 'posix', '--', 'script.sh'], ['bash', '-euo', 'pipefail', '--norc', 'script.sh']],
+      ['bash -c make a', ['bash', '-c', 'make a'], ['bash', '-lc', 'make a', '_', 'x'], ['bash', '-euo', 'pipefail', '-c', 'make a'], ['bash', '-c', '-e', 'make a']], ['bash -c make b', ['bash', '-ec', 'make b']], ['sh -c make a', ['sh', '-c', 'make a']], ['bash', ['bash', '-o']],
+      ['python3 -m pytest', ['python3', '-m', 'pytest', '-q'], ['python3', '-um', 'pytest'], ['python3', '-mpytest']], ['python3 -c f()', ['python3', '-u', '-c', 'f()']], ['python a.py', ['python', '-W', 'ignore', '-X', 'dev', '-u', 'a.py', '-m', 'x']], ['python3', ['python3']],
+      ['blender a.blend', ['/opt/blender', '-b', 'a.blend', '-P', 'x.py']], ['blender', ['blender', '-b']], ['run.sh', ['./run.sh']],
+      [null, null, undefined, [], [''], ['env'], ['env', 'A=1'], ['env', '-u'], ['timeout'], ['timeout', '-k', '5'], ['timeout', '10'], ['nice', '-n'], ['nohup', '--']],
+    ]) { const got = commands.map((c) => ramCommandKey(c)); check(got.length > 0 && got.every((k) => k === want), `${want} is the key of its ${commands.length} command(s) (${JSON.stringify([...new Set(got)])})`) }
+
+    let n = 0
+    const ran = (argv, peakRamMb, more) => ({ id: `r${n++}`, kind: 'cpu', label: 'shared', code: 0, how: 'ok', peakRamMb, argv, ...more })
+    const ferry = ['node', '/x/ferry.ts'], map = ['node', 'engine/test/sf-map.mjs', '--dist', '/tmp/a'], map2 = [...map.slice(0, 3), '/tmp/b'], cargo = ['cargo', 'test', '--lib'], core = ['npm', '--prefix', 'engine', 'run', 'core']
+    const past = (log, argv, label = 'shared', kind = 'cpu') => ramHistoryMb(kind, label, log, argv)
+    is([past([ran(ferry, 9000)], map), past([ran(ferry, 9000), ran(map, 450)], map2), past([ran(ferry, 9000), ran(map, 450)], ferry)], [null, 450, 9000], 'a small check is not sized by a big job of its label, nor the big job by it')
+    const flushed = [ran(cargo, 6400), ran(core, 1800), ran(core, 1810), ran(core, 1790)]
+    is([past(flushed, cargo), past(flushed, core)], [6400, 1810], 'three small runs do not push a big one of another command out')
+    is(past([ran(map, 9000), ran(map, 1), ran(map, 2), ran(map, 3)], map2), 3, 'of its own only the last three count')
+    const twice = ran(map, 500)
+    is([past([ran(map, 2000), twice, twice, twice], map), past([ran(map, 2000), twice, twice, twice])], [2000, 2000], 'a job logged three times is one of the three runs')
+    const old = [ran(undefined, 4200), ran(undefined, 100), ran(null, 200), ran([], 300)]
+    is([past(old, map), past([...old, ran(ferry, 9000)], map), past([...old, ran(map, 450)], map)], [300, null, 450], 'lines with no command are asked only where no line has one')
+    is([past(flushed), past(flushed, null), past(flushed, [])], [1810, 1810, 1810], 'without a command all runs of the label count, as before')
+    is([past(flushed, cargo, ''), past(flushed.map((e) => ({ ...e, label: '' })), cargo, ''), past(flushed, cargo, 'other'), past(flushed, cargo, 'shared', 'gpu'), past([ran(map, null), ran(map, 0), ran(map, undefined)], map)], [null, null, null, null, null], 'no label, another label or kind, or unmeasured runs have no history')
+    is(past([ran(map, 700, { code: 1, how: 'failed' })], map), 700, 'a failed run that was measured still sizes the next, as before')
+
+    const small = [ran(map, 450), ran(map, 440)]
+    is([submitRamAdvice('cpu', 'shared', 9000, small, ferry), submitRamAdvice('cpu', 'shared', 9000, small, map2)?.recentPeakMb, submitRamAdvice('cpu', 'shared', 9000, small)?.recentPeakMb], [null, 450, 450], 'a --ram is held against runs of its own command, and without one against all')
+    is(submitRamAdvice('cpu', 'shared', 9000, [...small, ran(ferry, 10, { code: 1, how: 'failed' }), ran(ferry, 4000)], ferry)?.recentPeakMb, 4000, 'and only the good ones')
+    is(submitRamAdvice('cpu', 'shared', 9000, old, map)?.recentPeakMb, 300, 'or, where no line has a command, against those')
+  }
+  {
+    // The same through `submit`, by what the log says each job reserved. The history is written, the jobs do nothing.
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, VW_DATA_ROOT: join(home, '.village'), PATH: `${join(home, 'bin')}:${process.env.PATH}` }, dir = join(home, '.village', 'heavy'), t0 = Date.now() - 1_000_000
+    for (const d of [dir, join(home, 'bin')]) mkdirSync(d, { recursive: true })
+    for (const tool of ['cargo', 'npm']) writeFileSync(join(home, 'bin', tool), '#!/bin/sh\n', { mode: 0o755 })
+    const ferry = join(home, 'ferry.ts'), map = join(home, 'sf-map.mjs')
+    for (const f of [ferry, map]) writeFileSync(f, '')
+    let n = 0
+    const write = (kind, argv, ...peaks) => { for (const peakRamMb of peaks) appendFileSync(join(dir, 'log.jsonl'), `${JSON.stringify({ id: `past-${n++}`, cls: kind, kind, label: 'shared', argv, submitted: t0, started: t0, ended: t0 + 1000, waitMs: 0, runMs: 1000, code: 0, how: 'ok', ramMb: 5120, peakRamMb })}\n`) }
+    const reserved = async (kind, argv, flags = []) => {
+      const r = heavy(env, ['submit', kind, '--label', 'shared', ...flags, '--', ...argv]), { id } = JSON.parse(r.stdout)
+      const e = (await logged(home, n + 1)).find((o) => o.id === id)
+      n++
+      return { got: `${e?.ramSource} ${e?.ramMb}`, err: r.stderr }
+    }
+    const expect = async (want, what, ...job) => { const { got } = await reserved(...job); check(got === want, `${what} (${got})`) }
+    write('gpu', [process.execPath, ferry], 9000)
+    await expect('default 5120', 'a small check after a 9000 MB job of its label has its kind\'s guess', 'gpu', [process.execPath, map, '--dist', '/tmp/a'])
+    write('gpu', ['node', map, '--dist', '/tmp/a'], 450)
+    // (The job above may itself have been measured, at the few MB of an empty script: 450 is the most either way.)
+    await expect('history 450', 'and then its own peak, whatever its options', 'gpu', [process.execPath, map, '--dist', '/tmp/b'])
+    write('cpu', ['cargo', 'test', '--lib'], 6400)
+    write('cpu', ['npm', '--prefix', 'engine', 'run', 'core'], 1800, 1800, 1800)
+    await expect('history 6400', 'a build keeps its 6400 MB after three small runs of another command', 'cpu', ['cargo', 'test', '--lib'])
+
+    write('cpu', ['node', map], 450)
+    const big = await reserved('cpu', [process.execPath, ferry], ['--ram', '9000'])
+    check(big.got === 'flag 9000' && big.err === 'heavy: note: --ram 9000 MB for cpu shared has no prior label history and is 2.9x the cpu default (3072 MB) — omit --ram to use the default and auto-size from runs\n', `a --ram for a command not seen yet is a lot for its kind, not for another command's peak (${big.err.trim()})`)
+    const again = await reserved('cpu', [process.execPath, map], ['--ram', '9000'])
+    check(again.err === 'heavy: note: --ram 9000 MB for cpu shared is 20.0x its recent peak (450 MB); omit --ram to auto-size or pass --ram 600\n', `and for one seen before it is held against its own (${again.err.trim()})`)
   }
 
   // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──
