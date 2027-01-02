@@ -898,10 +898,24 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
     return alone
   } finally { give() }
 }
-/** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
+/** `chrome`'s and `start`'s options: the launch options among them, read once and as they are now, and what is `turn`'s. */
+const splitLaunch = (opts) => {
+  if (!opts || typeof opts !== 'object') return { launch: null, turnOpts: opts }
+  const { launch, ...turnOpts } = opts
+  return { launch: launch == null ? null : launchOptions(launch), turnOpts }
+}
+/**
+ * A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn.
+ * `launch` (Playwright's options) asks for a browser of its own, launched so; one that stays off the GPU
+ * (`isSoftwareChrome`) takes no turn and may start in a CPU slot. The other options are `turn`'s.
+ */
 export async function chrome(opts) {
-  assertGpuSlot('Chrome launch')
-  await turn(opts)
+  const { launch, turnOpts } = splitLaunch(opts)
+  if (!launch || !isSoftwareChrome(launch)) {
+    assertGpuSlot('Chrome launch')
+    await turn(turnOpts)
+  }
+  if (launch) return launchChrome(launch)
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
   if (!shared) return launchChrome(CHROME)
   // A shared browser was started as a server, which no page of ours has asked yet: the first check to connect does.
@@ -927,17 +941,19 @@ export async function serve(reports = '/dev/null', more = []) {
 /**
  * A server and a browser, a list of failures and how to finish. `check` prints and keeps what failed;
  * `finish(name)` closes what this script started and ends the process, failed if anything did (or with a code and
- * a word of its own, if nothing failed).
+ * a word of its own, if nothing failed). Its options are `chrome`'s, `launch` among them.
  */
 export async function start(opts) {
-  assertGpuSlot('browser test')
+  const { launch, turnOpts } = splitLaunch(opts)
+  if (!launch || !isSoftwareChrome(launch)) assertGpuSlot('browser test')
   // ENGINE_SHARED: the check is run in a shared world (world.ts), on a server of its own that keeps one in a file
   // of its own, and every page it opens is in that world. The checks that break things are run this way too
   // (test/shared.mjs): what holds for the worker in the page must hold for the world behind the server.
   const world = process.env.ENGINE_SHARED ? join(tmpdir(), `engine-world-${process.pid}-${Date.now()}.log`) : null
   const shared = process.env.ENGINE_KIT && !world ? JSON.parse(process.env.ENGINE_KIT) : null
   const server = shared ? null : await serve('/dev/null', world ? ['--world', world] : [])
-  const browser = await chrome(opts)
+  let browser
+  try { browser = await chrome(launch ? { ...turnOpts, launch } : turnOpts) } catch (err) { server?.stop(); throw err }
   const failures = []
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
   /** A page that says what goes wrong on it: its errors fail the check, its warnings are printed. */
@@ -970,7 +986,7 @@ export async function start(opts) {
   }
   const url = shared ? shared.url : server.url
   const finish = async (name, code = 0, word = 'ok') => {
-    if (shared) await browser.close().catch(() => {})   // a connection: closing it leaves the shared browser running
+    if (shared) await browser.close().catch(() => {})   // a connection (closing it leaves the shared browser running), or a browser of its own (`launch`)
     else { await browser.close(); server.stop() }
     if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
     console.log(`${name}: ${word}`)

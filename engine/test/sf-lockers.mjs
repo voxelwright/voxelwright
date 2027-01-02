@@ -16,8 +16,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'lockers'))
@@ -39,7 +38,7 @@ const served = LIST.map((l, i) => (LOCKS[i] ? { ...l, find: LOCKS[i], hint: 'by 
 const SEEN = LIST.length < 6 ? [LIST[2].egg] : LIST.slice(4, 6).map((l) => l.egg)
 const site = await plain(join(here, 'dist-sf'), '127.0.0.1')
 const back = await turn()
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome(CHROME)
 
 /** A page of the realm's first view, the lockers come, with this visitor's past (`seen`) kept in its browser. */
 const open = async (context, { seen = SEEN, fresh = true } = {}) => {

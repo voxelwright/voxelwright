@@ -50,8 +50,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, timed, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.ts'
 import { seated } from '../sf/boards.ts'
 import { bladeCap, bladeOf } from '../page/neon.ts'
@@ -215,7 +214,7 @@ const HOST = `<!doctype html><meta charset="utf-8"><title>host</title><meta name
 const site = await plain(dist, '127.0.0.1', 0, { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/host.html') return false; res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(HOST); return true } })
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const results = { boards: file.boards.map((b) => b.id) }
 const errors = []
 const mb = (n) => round(n / 1048576, 2)

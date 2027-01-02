@@ -11,9 +11,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
-import { chromium } from 'playwright'
 import { unpack } from '../page/pack.ts'
-import { arg, CHROME } from './kit.mjs'
+import { arg, CHROME, launchChrome } from './kit.mjs'
 
 const url = arg('url', 'https://voxels.world/'), mbit = Number(arg('mbit', '25')), shots = arg('shots', join(homedir(), '.village', 'engine', 'deploy'))
 const mb = (n) => Math.round((n / 1048576) * 100) / 100
@@ -21,7 +20,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 mkdirSync(shots, { recursive: true })
 
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome(CHROME)
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 } }), page = await context.newPage()
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
