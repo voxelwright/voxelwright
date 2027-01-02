@@ -696,7 +696,7 @@ fn strength_that_was_taken_is_not_had_again() {
 fn ruptured(walls: &[Run], tears: bool, more: usize) -> Ran {
     let mut ran = sprint(walls, STRONG, 0.0, SPRINT, 1);
     assert!(!tears || ran.bodies.rupture(ran.id, true));
-    while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 120 {
+    while ran.bodies.smashed(ran.id) == 0 && ran.way.len() < 400 {
         ran.on(0.0, 1);
     }
     ran.on(0.0, more);
@@ -733,6 +733,28 @@ fn a_wall_tears_open_round_who_breaks_it() {
         let bits = |r: &Ran| r.way.iter().map(|(at, vel)| [*at, *vel].map(|v| v.map(f32::to_bits))).collect::<Vec<_>>();
         assert!(bits(&plain) == bits(&torn), "{label}: they run as they would have, to the bit");
     }
+}
+
+/// The cracks are others every 32 cells, and nowhere do more than six slabs fly, or does any of it change how they run: no
+/// piece falls on them, and no slab breaks what it touches.
+#[test]
+fn wherever_a_wall_tears_they_run_as_they_would_have() {
+    let bits = |r: &Ran| r.way.iter().map(|(at, vel)| [*at, *vel].map(|v| v.map(f32::to_bits))).collect::<Vec<_>>();
+    let mut most = 0;
+    for (thick, stuff) in [(2, PLASTER), (3, WOOD), (1, BRICK)] {
+        for x in (0..7).map(|k| FIRST + 32 * k) {
+            let walls = wall(x, thick, stuff);
+            let (mut plain, mut torn) = (ruptured(&walls, false, 0), ruptured(&walls, true, 0));
+            let at_once = gone(&mut torn, &walls).len();
+            most = most.max(torn.bodies.slabs_about());
+            assert!(torn.bodies.slabs_about() <= 6, "{stuff} at {x}: {} slabs", torn.bodies.slabs_about());
+            plain.on(0.0, 90);
+            torn.on(0.0, 90);
+            assert!(bits(&plain) == bits(&torn), "{stuff} at {x}: they run as they would have, to the bit");
+            assert_eq!(gone(&mut torn, &walls).len(), at_once, "{stuff} at {x}: no more of the wall goes");
+        }
+    }
+    assert_eq!(most, 6);
 }
 
 /// What does not let them through by itself does not come down with what does.
@@ -811,9 +833,10 @@ fn after_the_tear_nothing_floats_and_the_way_back_is_open() {
 /// A fifth of a second after the break nothing of the tear is by them or between them and the camera (3.5 m behind, 0.6 m over).
 #[test]
 fn the_slabs_are_out_of_sight_in_a_fifth_of_a_second() {
-    for (label, thick, stuff) in [("plaster", 2, PLASTER), ("wood", 3, WOOD), ("brick", 1, BRICK)] {
-        let mut ran = ruptured(&wall(FIRST, thick, stuff), true, 0);
-        assert!(!slabs(&ran).is_empty(), "{label}");
+    let places = (0..7).flat_map(|k| [("plaster", 2, PLASTER, k), ("wood", 3, WOOD, k), ("brick", 1, BRICK, k)]);
+    for (label, thick, stuff, k) in places {
+        let mut ran = ruptured(&wall(FIRST + 32 * k, thick, stuff), true, 0);
+        assert!(k > 0 || !slabs(&ran).is_empty(), "{label}");
         for step in 1..90 {
             ran.on(0.0, 1);
             let me = the(&ran.bodies, ran.id).pos;
