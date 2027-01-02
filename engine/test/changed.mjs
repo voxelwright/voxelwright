@@ -36,6 +36,7 @@ const EXTRA_GATES = [
   [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
   [/^engine\/page\/step-round\.ts$/, ['powered-strike']],
   [/^kits\/open-world\/street\/(?:brake-lamp|models-render)\.ts$/, ['brake-lamps']],
+  [/^games\/voxels-world\/places\/sf\/main\/realms-making\.ts$/, ['portal']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
@@ -253,7 +254,7 @@ export const RULES = [
   [/^engine\/(page\/(fittings(-mesh|-view)?|fitting-wire)\.ts|test\/fittings-look\.mjs)$/, 'architectural fittings: wire, tiles, templates, instanced renderer, and Clay St look gate (#2647)', ['types', 'fittings-mesh', 'fittings', 'fittings-look-unit', 'fittings-look', 'wgsl-dawn-check', 'pipeline-registry', 'pipeline-chokepoint']],
   [/^engine\/(page\/street-tree(s|-atlas|-mesh|-view)\.ts|test\/street-tree-(atlas|look)\.mjs)$/, 'SF PBR tree atlas, tiles, leaf-card canopies, branched stems, concrete wells, instanced renderer, and Clay St look gate (#2647)', ['types', 'street-tree-atlas', 'street-tree-mesh', 'street-trees', 'street-tree-view', 'street-tree-look-unit', 'street-tree-look', 'tree-veil', 'wgsl-dawn-check', 'pipeline-registry', 'pipeline-chokepoint']],
   [/^engine\/(page\/tree-veil\.ts|test\/tree-veil\.mjs)$/, "the columns whose leaves a look from the eye passes, for the tree meshes drawn there (#2647)", ['types', 'tree-veil', 'street-tree-view', 'wgsl-dawn-check']],
-  [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'label-smear-gpu', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'wheel-steer-shown', 'ragdoll-live', 'upright', 'driving-v4-shaders', 'env-probe-calibration']],
+  [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and people pass (held props, canopies, shadows, plates), with per-frame motion vectors (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'portal', 'label-smear-gpu', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'wheel-steer-shown', 'ragdoll-live', 'upright', 'driving-v4-shaders', 'env-probe-calibration']],
   [/^engine\/test\/gi\.mjs$/, 'voxel GI and its denoiser on small rooms and a street seen at a slant (#2837)', ['gi']],
   [/^engine\/test\/gi-ground\.mjs$/, 'ground a little over the floor of a GI voxel is no block (#2580)', ['gi-ground']],
   [/^engine\/page\/(gi-world|gi|gi\/(inject|filters|sample|trace))\.ts$/, 'GI world sampling, slice injection, tracing and its denoiser (#1867, #2646, #2648)', ['types', 'gi', 'half-depth-float', 'gi-ground', 'gi-cascade-stride', 'gi-mass', 'gi-pane', 'gi-demand', 'gi-stall', 'rooms-gi', 'past-gi-light', 'wgsl-dawn-check']],
@@ -435,7 +436,7 @@ export const OUTSIDE_RUNNERS = {
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
   'bullet-glass-photo-measure.mjs': { dir: 'kits/test', kind: 'tool', reason: 're-measures the bullet-hole photo bounds from private reference photos (#2266): node kits/test/bullet-glass-photo-measure.mjs <photo-dir> [--write]' },
   'bullet-hole-measure.mjs': { dir: 'kits/test', kind: 'helper', reason: 'the one bullet-hole measurement (#2266), imported by vehicle-bullet-glass.mjs and bullet-glass-photo-measure.mjs' },
-  'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
+  'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of two skinned characters in six lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
   'door-join.mjs': { kind: 'tool', reason: 'join-payload byte measurement tool' },

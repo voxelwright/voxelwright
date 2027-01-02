@@ -21,7 +21,7 @@
     "engine/perf": 30,
     "engine/perf/vk-shader-isa": 1,
     "engine/sf/test": 3,
-    "engine/test": 706,
+    "engine/test": 705,
     "engine/test/fixtures/shader": 3,
     "engine/test/made-cars": 1,
     "games/sandbox": 1,

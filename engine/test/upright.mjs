@@ -20,22 +20,28 @@ const open = async (name, x, z, walks) => {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })).newPage()
   page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
   await page.goto(`${server.url}/city?fly=0&fire=0&people=0&shared=1&hour=10.5&scale=0.6&name=${name}`)
-  await page.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 })
+  await page.waitForFunction(() => Boolean(globalThis.engine?.avatar), null, { timeout: 90_000 })
   await still(page)
+  await page.evaluate(() => Promise.all([
+    globalThis.engine.avatar.use('resident-01-tech-founder'),
+    globalThis.engine.avatar.setNpcDefault('resident-01-tech-founder'),
+  ]))
   await page.evaluate(([x, z, walks]) => { const e = globalThis.engine; e.pose.x = x; e.pose.z = z; e.pose.y = e.ground(x, z) + 3; e.pose.yaw = -Math.PI / 2; e.pose.pitch = -0.1; if (walks) e.me.walk(true) }, [x, z, walks])
   if (walks) await page.waitForFunction(() => globalThis.engine.me.feet, null, { timeout: 10_000 })
   await page.waitForTimeout(1200)
   return page
 }
-/** How a page draws someone: what it was given of them, and where the middle of their figure's boxes is from their feet. */
+/** How a page draws someone: what it was given of them, and where their drawn skinned hips/crown midpoint is from their feet. */
 const drawn = (page, name) => page.evaluate(async (name) => {
-  const e = globalThis.engine, { figure, EACH } = await import('/page/people.ts')
+  const e = globalThis.engine
   const view = { eye: [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 1 }
   for (const from of e.folk.from) for (const p of from(view, performance.now() / 1000)) {
     if (name ? p.name !== name : p.name) continue
-    const boxes = new Float32Array(EACH * 300), n = figure(p, boxes, 0, p.at) / EACH, mid = [0, 0, 0]
-    for (let b = 0; b < n; b++) for (let a = 0; a < 3; a++) mid[a] += boxes[b * EACH + a] / n
-    return { frame: p.frame ?? null, at: [...p.at], mid }
+    const joints = e.folk.characters?.drawnJoints(p.seed)
+    const mid = joints
+      ? [0, 1, 2].map((a) => (joints.hips[a] + joints.crown[a]) * 0.5 - p.at[a])
+      : [0, 0, 0]
+    return { frame: p.frame ?? null, at: [...p.at], mid, hasJoints: Boolean(joints) }
   }
   return null
 }, name)

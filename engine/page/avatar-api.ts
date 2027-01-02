@@ -35,11 +35,11 @@ export interface CharacterCatalog {
 export interface AvatarController {
   /** Loads and equips an animated character (by manifest slug or URL) on the local player. */
   use(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
-  /** Reverts the local player back to the procedural voxel figure. */
+  /** Clears the local player's equipped avatar. */
   clear(): void
   /** Loads a local `.chr` or `.glb` File (auto-optimizes oversized `.glb` via dev server when available) and equips it. */
   loadFile(file: File, opts?: { equip?: boolean; tris?: number; heightM?: number }): Promise<CharacterModelInfo>
-  /** Applies an animated character to all NPCs (`null` reverts NPCs to voxel figures). */
+  /** Applies an animated character to all NPCs (`null` clears the default). */
   setNpcDefault(nameOrUrl: string | null): Promise<CharacterModelInfo | null>
   /** Assigns a loaded character model to one NPC by `seed` (`null` clears). */
   setNpc(seed: number, nameOrUrl: string | null): Promise<void>
@@ -70,9 +70,41 @@ export interface AvatarControllerDeps {
   readonly sfResidents?: boolean
   readonly defaultResidentSkins?: boolean
   readonly afterNearPaint: Promise<void>
-  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted. `?avatar=0` keeps the voxel figure. */
+  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted (or after a bounded fallback wait). */
   readonly defaultPlayerAvatar?: string
   /** Reads the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600) so lazy boot & post-device-loss creation inherit it immediately. */
   readonly getCharPbrLod?: () => 'low' | 'med' | 'high'
   readonly resetTaa: () => void
+}
+
+/**
+ * Resolves default player & resident avatar loading options for static realms (`local !== null`)
+ * and generated/self-hosted towns (`/city`, `local === null`, including when `WORLD.release === null`) (#3252).
+ */
+export function defaultAvatarConfig(opts: {
+  readonly stageWorkbench: boolean
+  readonly local: { readonly street?: unknown; readonly residentSkins?: boolean; readonly playerAvatar?: string } | null
+  readonly query: URLSearchParams
+  readonly playerSkin: string
+}): {
+  readonly sfResidents: boolean
+  readonly defaultResidentSkins: boolean
+  readonly defaultPlayerAvatar: string | undefined
+} {
+  if (opts.stageWorkbench) {
+    return { sfResidents: false, defaultResidentSkins: false, defaultPlayerAvatar: undefined }
+  }
+  if (opts.local) {
+    return {
+      sfResidents: Boolean(opts.local.street || opts.local.residentSkins),
+      defaultResidentSkins: opts.local.residentSkins === true,
+      defaultPlayerAvatar: opts.local.playerAvatar ? opts.playerSkin : undefined,
+    }
+  }
+  const peopleOff = opts.query.get('people') === '0'
+  return {
+    sfResidents: !peopleOff || opts.query.get('residentSkins') === '1',
+    defaultResidentSkins: !peopleOff,
+    defaultPlayerAvatar: opts.playerSkin,
+  }
 }

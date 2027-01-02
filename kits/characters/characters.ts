@@ -2045,7 +2045,10 @@ export function createCharacterRenderer(
           const cached = models.get(id)
           if (cached) return modelInfo(cached)
         }
-        const res = await fetch(fetchUrl, force ? { cache: 'no-store' } : undefined)
+        // The phone has one slot for all bodies. Bound the fetch through
+        // arrayBuffer() so a stalled response cannot keep the slot forever.
+        const signal = DEVICE === 'phone' ? AbortSignal.timeout(60_000) : undefined
+        const res = await fetch(fetchUrl, { signal, cache: force ? 'no-store' : 'default' })
         if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
         const buf = await res.arrayBuffer()
         const asset = parseCharacterAuto(buf, { name: id, source: url })
@@ -2228,12 +2231,11 @@ export function createCharacterRenderer(
     },
     claim(p, distCells = 0, from) {
       if (p.own) ownSeed = p.seed
-      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
-      // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
-      // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
+      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'hidden'
+      // Everyone renders skinned or stays hidden until a rigged character claims them (#1097/#3252).
       const wears = Boolean(p.own && !p.avatar ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
       const decline = (why: string): CharacterPlacement => {
-        if (!wears) return 'figure'
+        if (!wears) return 'hidden'
         declining[why] = (declining[why] ?? 0) + 1
         return 'hidden'
       }
@@ -2255,9 +2257,18 @@ export function createCharacterRenderer(
       // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
       const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
       if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
-        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.)
+        // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.
+        // If every skin in the resident roster failed transiently with none loaded, retry the roster after the same cooldown (#3252).)
         const theirs = want === p.avatar
-        void load(want).catch(() => { failedResidentLoads.add(want); if (theirs) setTimeout(() => failedResidentLoads.delete(want), 30_000) })
+        void load(want).catch(() => {
+          failedResidentLoads.add(want)
+          const allRosterFailed = !theirs && residentRoster.length > 0 && residentRoster.every(slug => !models.has(slug) && failedResidentLoads.has(slug))
+          if (theirs || allRosterFailed) {
+            const retrySlugs = theirs ? [want] : [...residentRoster]
+            const t = setTimeout(() => { for (const s of retrySlugs) failedResidentLoads.delete(s) }, 30_000) as unknown as { unref?: () => void }
+            t.unref?.()
+          }
+        })
       }
       if (!id) {
         return decline('loading')

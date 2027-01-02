@@ -11,6 +11,7 @@ import type { Held, Link, Realm, Someone } from './link.ts'
 import type { Marcher, View } from './march.ts'
 import { LIGHT_EXTRA, streetLampTint, type LocalLightSink } from './lights.ts'
 import type { People, Person } from './people.ts'
+import { isSkin } from './player-look.ts'
 import { quatConj, quatMul, quatNorm, quatRotate, type Quat, type Vec3 } from './ragdoll-bridge.ts'
 import { baseOf, type Pose, type Realms } from './realms.ts'
 import { furniture, furnitureView, type Thing } from './street-furniture.ts'
@@ -339,7 +340,7 @@ export async function portal(o: {
       t.yaw += turn * ease
       t.stride += moved / 7
       t.walking += ((moved > 0.05 ? 1 : 0) - t.walking) * 0.15
-      shownThere.push({ at: t.shown, yaw: t.yaw, seed: t.who.was ?? seedOf(t.who.name), stride: t.stride, walking: t.walking, down: t.who.down ? 1 : 0, time: seconds, name: t.who.name, look: t.who.look })
+      shownThere.push({ at: t.shown, yaw: t.yaw, seed: t.who.was ?? seedOf(t.who.name), stride: t.stride, walking: t.walking, down: t.who.down ? 1 : 0, time: seconds, name: t.who.name, look: t.who.look, ...(isSkin(t.who.skin) ? { avatar: t.who.skin } : {}) })
     }
     return shownThere
   }

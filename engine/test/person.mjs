@@ -190,6 +190,8 @@ try {
   await ben.context().close()
   // ── The eye behind does not pass through walls ──
   const walled = await open('')
+  await walled.waitForFunction(() => Boolean(globalThis.engine?.avatar), null, { timeout: 30_000 })
+  await walled.evaluate(() => globalThis.engine.avatar.use('resident-01-tech-founder'))
   await down(walled)
   await walled.waitForFunction(() => globalThis.engine.me.feet, null, { timeout: 10_000 })
   await settled(walled)

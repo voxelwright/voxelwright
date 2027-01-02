@@ -27,7 +27,6 @@ import {
   warm,
   water as seaAsked,
   where,
-  WORLD,
 } from '../../../../../engine/page/bay.ts'
 import { DROP_SOUND, homecoming, startAsked } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
@@ -931,7 +930,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         graphics,
         windowEffect: windowEffectSetting,
         // (As main/tier2.ts dresses the player: `?avatar=` names a body for this visit, and there is none to pick then.)
-        character: Boolean((LOCAL ? LOCAL.playerAvatar : WORLD?.release) && !query.get('avatar')),
+        character: Boolean((LOCAL ? LOCAL.playerAvatar : true) && !query.get('avatar')),
         audio: deps.audio,
         fov: {
           min: FOV_MIN,

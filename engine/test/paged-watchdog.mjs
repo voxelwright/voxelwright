@@ -157,6 +157,39 @@ test('a hidden page does not count against the worker: only flushes a frame apar
   } finally { restore(); world.destroy() }
 })
 
+test('phone edits survive a survey arriving on the first tile retry (#3252)', { timeout: 5000 }, async () => {
+  // Keep real worker dispatch, residency, and Wasm. The first tile attempt times out at 12 s,
+  // the next starts 1 s later. Advance only the worker clock, then deliver the empty tile.
+  const phone = entry + `
+    const { mock } = await import('node:test')
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const tiles = {
+      postMessage({ id }) {
+        mock.timers.tick(13_000)
+        setImmediate(() => tiles.onmessage({ data: { id, body: null } }))
+      },
+    }
+    self.dispatchEvent(new MessageEvent('message', { data: { tiles } }))
+  `
+  const worker = new Thread(new URL('data:text/javascript,' + encodeURIComponent(phone)), {
+    workerData: new URL('../page/paged-worker.ts?bay=1&tier=phone', import.meta.url).href,
+  })
+  try {
+    const turn = data => new Promise((resolve, reject) => {
+      worker.once('message', resolve)
+      worker.once('error', reject)
+      worker.postMessage({ type: 'paged', commands: [], budget: 0, ...data })
+    })
+    const edit = rows([516467, 516468, 860, 664023, 0x5518], [516467, 860, 664023, 516468, 861, 664024])
+    const first = await turn({ open: { module, words: 4 * MiB, levels: 1, podium: false },
+      commands: [{ type: 'edit', intent: 1, group: 0, edit }] })
+    assert.equal(first.error, undefined)
+    const done = first.remaining ? await turn({}) : first
+    assert.equal(done.error, undefined)
+    assert.deepEqual(done.reactions.map(r => r.intent), [1])
+  } finally { await worker.terminate() }
+})
+
 test('a survey that never comes opens the world again rather than leaving it empty for good', { timeout: 15000 }, async () => {
   const { world, events } = setup()
   const warn = console.warn

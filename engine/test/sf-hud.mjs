@@ -661,9 +661,9 @@ try {
           // and the camera can move while the GPU is preparing the next picture.
           const { folk } = globalThis.engine
           const sources = folk.from.splice(0)
-          // Test eye culling independently of skinned avatar availability.
+          // Test eye culling independently of skinned avatar availability using a minimal claiming stub.
           const characters = folk.characters
-          folk.characters = null
+          folk.characters = { beginFrame() {}, claim: () => 'skinned', prepare: () => false, record() {}, recordAux() {}, castsOwnShadows: true }
           const count = async (distances) => {
             const src = (v) => distances.map((d, i) => ({
               at: v.eye.map((x, j) => x + v.forward[j] * d - (j === 1 ? 12 : 0)),

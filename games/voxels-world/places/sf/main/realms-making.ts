@@ -34,6 +34,8 @@ import type { Making, making as makingFn } from '../../../../../engine/page/maki
 import { bounded, marcher, type Marcher, type Moon, type View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { people as peopleFn, townsfolk as townsfolkFn } from '../../../../../engine/page/people.ts'
+import type { CharacterRenderer } from '../../../../../engine/page/character-renderer.ts'
+import { FALLBACK_RESIDENT_ROSTER } from '../../../../../engine/page/sf-resident-roster.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
@@ -351,6 +353,9 @@ export interface PortalFlightDeps {
   readonly began: Pose
   readonly eyeFine: (at: readonly [number, number, number]) => readonly [number, number, number]
   readonly people: typeof peopleFn
+  readonly loadCharacters?: () => Promise<{ readonly createCharacterRenderer: (device: GPUDevice, march: Marcher) => CharacterRenderer }>
+  readonly getCharPbrLod?: () => 'low' | 'med' | 'high'
+  readonly onPortalCharRenderer?: (renderer: CharacterRenderer) => void
   readonly townsfolk: typeof townsfolkFn
   readonly core: Pick<Core, 'feet_at' | 'roof_at' | 'paving_at' | 'world_kind'>
   readonly folkClock: { readonly now: () => number }
@@ -401,7 +406,7 @@ export interface PortalFlightResult {
 export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<PortalFlightResult> {
   const {
     gpu, device, query, canvas, far, realm, world, march, pose, began, eyeFine,
-    people, townsfolk, core, folkClock, ownLook, sunOf, directOf, moonFor, setPaused,
+    people, loadCharacters, getCharPbrLod, onPortalCharRenderer, townsfolk, core, folkClock, ownLook, sunOf, directOf, moonFor, setPaused,
     me, over, controls, beginRealm, getEnterRealm, setEnterRealm, joined, getFlags,
     setPortalToggle, setPortalDraw, setPortalLights, flying, report, post, street,
     view, getFrameMs, getGpuMs, getScale, watchers, setSaying, blast, getWaiting,
@@ -419,7 +424,20 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     },
     // The other world's own marcher: made again, as this one's is, when that world comes to hold finer cells (#372).
     marcher: async (w) => { const m = await marcher(device, gpu.sceneFormat, w, true); w.onFine = () => void m.reshade((wgsl) => wgsl); return m },
-    people: (m) => people(device, gpu.sceneFormat, m),
+    people: async (m) => {
+      const f = await people(device, gpu.sceneFormat, m)
+      if (loadCharacters) {
+        const { createCharacterRenderer } = await loadCharacters()
+        const r = createCharacterRenderer(device, m)
+        const initialLod = getCharPbrLod?.()
+        if (initialLod) r.setPbrLod(initialLod)
+        onPortalCharRenderer?.(r)
+        r.setResidentRoster(FALLBACK_RESIDENT_ROSTER)
+        for (const slug of FALLBACK_RESIDENT_ROSTER) void r.load(slug).catch(() => {})
+        f.characters = r
+      }
+      return f
+    },
     residents: (look, taken) => query.get('people') === '0' ? () => [] : townsfolk(core, () => look()?.hour ?? 11, () => look()?.rain ?? 0, () => folkClock.now(), [], taken),
     light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low, directOf(s.rawSun[1])); m.moon = moonFor(s.day, s.rawSun[1]) },
     pause: (on) => { setPaused(on) },

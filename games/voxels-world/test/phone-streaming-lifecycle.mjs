@@ -371,6 +371,16 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     const pending = renderer.stats()
     check(pending.playerAvatar === 'player-one' && pending.loadedModels.length === 2,
       'a stalled donor download allows the base avatar and the next phone resident to load')
+    // Clip loans slice their work by elapsed CPU time. Count slots here,
+    // independent of how many 0.6 ms slices this host takes to bake one.
+    const { mock } = await import('node:test')
+    const { BORROWED_CLIPS } = await import('../../../kits/characters/character-borrow.ts')
+    const lend = () => {
+      const clock = mock.method(performance, 'now', () => 0)
+      try {
+        for (let f = 0; f < BORROWED_CLIPS.length; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
+      } finally { clock.mock.restore() }
+    }
     const residentHasDoor = () => renderer.stats().loadedModels.find(m => m.id === 'resident-05-dog-walker')?.clipAliases.carEnter !== undefined
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
     assert.equal(residentHasDoor(), false)
@@ -380,7 +390,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     const info = () => renderer.stats().loadedModels.find(m => m.id === 'player-one')
     check(baseInfo.clipAliases.carEnter === undefined && info()?.clipAliases.carEnter !== undefined,
       'the late take reaches the already equipped rig')
-    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
+    lend()
     check(residentHasDoor(), 'a resident who tried before the supplement arrived borrows the new take')
     renderer.unload()
     const incomplete = await drop()
@@ -392,7 +402,7 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     assert.equal(residentHasDoor(), false)
     await renderer.loadBuffer('player-one', shipped())
     assert.ok(incomplete.signal.aborted)
-    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20+f) / 60)
+    lend()
     check(residentHasDoor(), 'a complete replacement donor gives an existing resident the missing door take')
     const foreign = parseCharacterPack(legacy.slice(0))
     const nodes = foreign.nodes.map((node, i) => i === foreign.bones.hips ? { ...node, name: 'UnmatchedPelvis' } : node)
@@ -464,6 +474,837 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     await nextTurn()
     check(current.signal.aborted && renderer.stats().loadedModels.length === 0 && !renderer.stats().lastError,
       'unloading during a supplemental request leaves no ghost avatar or error')
+
+    // #3252: the controller's first load, not just the renderer's donor cache, must recover,
+    // and Voxelwright never falls back to legacy blocky voxel figures for player or NPCs.
+    const { createAvatarController } = await import('../../../kits/characters/avatar-ctrl.ts')
+    const { people } = await import('../../../engine/page/people.ts')
+    const manifestJson = JSON.parse(readFileSync(join(charDir, 'manifest.json'), 'utf8'))
+    const folkMarch = { ...march, day: 0.5, direct: 1, sun: { all: {}, s: [0.6, 0.5, 0.6] }, panes: () => ({}) }
+    const folkView = { eye: [0, 9, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], tanHalf: 0.55 }
+    const folkTarget = { size: [1280, 720], format: 'rgba8unorm', color: {}, depth: {} }
+    const makeFolk = async (actors) => {
+      const f = await people(device, 'rgba8unorm', folkMarch)
+      f.from.push(() => actors)
+      return f
+    }
+    const boot = (query = '', extra = {}) => {
+      const folk = extra.folk ?? {}
+      const avatar = createAvatarController({
+        device, march: folkMarch, folk, canvas: new EventTarget(), me: {}, hud: { notice() {} },
+        query: new URLSearchParams(query), defaultPlayerAvatar: 'player-one',
+        afterNearPaint: Promise.resolve(), getCharPbrLod: () => 'med', resetTaa() {},
+        ...extra,
+      })
+      return { avatar, folk }
+    }
+    const own = { own: true, seed: 1, at: [0, 0, -40], yaw: 0 }
+    const npc = { seed: 42, sfResident: true, at: [10, 0, -40], yaw: 0 }
+    const serveWithManifest = async (url, init) => String(url).endsWith('/characters/manifest.json')
+      ? { ok: true, status: 200, json: async () => manifestJson }
+      : serve(url, init)
+    const flushAsync = async (turns = 6) => { for (let i = 0; i < turns; i++) await nextTurn() }
+
+    // Unconditional people.ts invariant: legacy voxel figure() is deleted, so unclaimed player and NPC always
+    // stay hidden with 0 people and 0 body boxes whenever characters is null or has not claimed them.
+    {
+      const directFolk = await makeFolk([own, npc])
+      directFolk.prepare(folkTarget, folkView, 0)
+      check(directFolk.drawn.people === 0 && directFolk.drawn.boxes === 0 && directFolk.drawn.hidden === 2,
+        `people.ts hides unclaimed player and NPC with 0 voxel boxes when characters is null (people=${directFolk.drawn.people}, boxes=${directFolk.drawn.boxes}, hidden=${directFolk.drawn.hidden})`)
+      directFolk.destroy()
+    }
+
+    const stalled = new AbortController()
+    let reading
+    try {
+      AbortSignal.timeout = () => stalled.signal
+      globalThis.fetch = async (_, init) => ({
+        ok: true,
+        arrayBuffer: () => new Promise((_, reject) => {
+          reading = init?.signal
+          reading?.addEventListener('abort', () => reject(reading.reason), { once: true })
+        }),
+      })
+      const stuck = renderer.load('player-one')
+      await nextTurn()
+      assert.ok(reading, 'a stalled pack body must not own the only phone slot forever')
+      globalThis.fetch = serve
+      const queued = renderer.load('resident-03-marina-runner')
+      stalled.abort()
+      await assert.rejects(stuck, { name: 'AbortError' })
+      await queued
+      renderer.unload()
+    } finally { AbortSignal.timeout = timeout }
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      let attempts = 0
+      globalThis.fetch = async url => url.endsWith('/player-one.chr') && ++attempts === 1
+        ? { ok: false, status: 503 } : serveWithManifest(url)
+      const { avatar, folk } = boot()
+      await flushAsync()
+      assert.equal(attempts, 1)
+      mock.timers.tick(2000)
+      await flushAsync()
+      assert.equal(avatar.status().playerAvatar, 'player-one', 'a transient first load failure left the player unskinned')
+      assert.equal(folk.characters.claim(own), 'skinned')
+      folk.characters.destroy()
+
+      globalThis.fetch = async url => url.endsWith('/player-one.chr') ? { ok: false, status: 503 } : serveWithManifest(url)
+      const backup = boot()
+      await flushAsync()
+      mock.timers.tick(2000)
+      await flushAsync()
+      assert.equal(backup.avatar.status().playerAvatar, 'style-c')
+      assert.equal(backup.folk.characters.claim(own), 'skinned')
+      backup.folk.characters.destroy()
+
+      const changed = boot()
+      await flushAsync()
+      await changed.avatar.use('resident-03-marina-runner')
+      mock.timers.tick(30_000)
+      await flushAsync()
+      assert.equal(changed.avatar.status().playerAvatar, 'resident-03-marina-runner')
+      changed.folk.characters.destroy()
+
+      // Stalled afterNearPaint (>12 s) + persistent total network failure: NEVER draw voxel boxes for player OR NPC.
+      {
+        globalThis.fetch = async () => ({ ok: false, status: 503 })
+        const realFolk = await makeFolk([own, npc])
+        const totalFail = boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+          afterNearPaint: new Promise(() => {}),
+        })
+        await flushAsync()
+        realFolk.prepare(folkTarget, folkView, 0)
+        const beforeBoxes = realFolk.drawn.boxes
+        const beforeHidden = realFolk.drawn.hidden
+        mock.timers.tick(30_000)
+        await flushAsync()
+        realFolk.prepare(folkTarget, folkView, 30)
+        check(beforeBoxes === 0 && beforeHidden === 2 && realFolk.drawn.people === 0 && realFolk.drawn.boxes === 0 && realFolk.drawn.hidden === 2,
+          `stalled >12 s loader + failed fetches draw 0 voxel boxes for player or NPC (before=${beforeBoxes}/${beforeHidden}, after30s=${realFolk.drawn.boxes}/${realFolk.drawn.hidden})`)
+        const nextFolk = await makeFolk([own, npc])
+        await totalFail.avatar.rebindGpu({ device, march, folk: nextFolk })
+        nextFolk.prepare(folkTarget, folkView, 31)
+        check(nextFolk.drawn.people === 0 && nextFolk.drawn.boxes === 0 && nextFolk.drawn.hidden === 2,
+          'rebindGpu replacement People pass also draws 0 voxel boxes while fetches fail')
+        nextFolk.destroy()
+        realFolk.destroy()
+      }
+
+      // Stalled afterNearPaint (e.g. maker recovery behind loader) still loads BOTH player and NPC skins after fallback delay.
+      {
+        globalThis.fetch = serveWithManifest
+        const realFolk = await makeFolk([own, npc])
+        const stalledPaint = boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+          afterNearPaint: new Promise(() => {}),
+        })
+        await flushAsync()
+        realFolk.prepare(folkTarget, folkView, 0)
+        assert.equal(realFolk.drawn.boxes, 0, 'no voxel boxes while waiting on stalled afterNearPaint')
+        mock.timers.tick(11_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 11 + f * 0.1)
+        }
+        check(stalledPaint.avatar.status().playerAvatar === 'player-one' && realFolk.drawn.boxes === 0 && realFolk.characters?.claim(own) === 'skinned' && realFolk.characters?.claim(npc) === 'skinned',
+          'stalled afterNearPaint recovers and equips both player and NPC skinned rigs without voxel fallback')
+        realFolk.destroy()
+      }
+
+      // Transient /characters/manifest.json failure retries with backoff and equips full resident roster.
+      {
+        let manifestTries = 0
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/characters/manifest.json') && ++manifestTries === 1) {
+            return { ok: false, status: 503 }
+          }
+          return serveWithManifest(url, init)
+        }
+        const realFolk = await makeFolk([own, npc])
+        boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+        })
+        await flushAsync(10)
+        realFolk.prepare(folkTarget, folkView, 0)
+        const midBoxes = realFolk.drawn.boxes
+        assert.equal(manifestTries, 1)
+        mock.timers.tick(2_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 2 + f * 0.1)
+        }
+        const npcSkin = realFolk.characters?.avatarFor(npc)
+        check(manifestTries === 2 && midBoxes === 0 && realFolk.drawn.boxes === 0 && Boolean(npcSkin?.startsWith('resident-')) && realFolk.characters?.claim(npc) === 'skinned',
+          `transient manifest.json failure retries and equips resident skin (tries=${manifestTries}, skin=${npcSkin})`)
+        realFolk.destroy()
+      }
+
+      // Persistent /characters/manifest.json failure falls back to shipped rigged packs for NPCs (never voxel or permanently invisible).
+      {
+        let manifestTries = 0
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/characters/manifest.json')) {
+            manifestTries++
+            return { ok: false, status: 503 }
+          }
+          return serve(url, init)
+        }
+        const realFolk = await makeFolk([own, npc])
+        boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+        })
+        await flushAsync(10)
+        mock.timers.tick(1_500)
+        await flushAsync(10)
+        mock.timers.tick(3_500)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 10 + f * 0.1)
+        }
+        const fallbackSkin = realFolk.characters?.avatarFor(npc)
+        check(manifestTries >= 3 && realFolk.drawn.boxes === 0 && (fallbackSkin === 'style-c' || fallbackSkin === 'player-one') && realFolk.characters?.claim(npc) === 'skinned',
+          `persistent manifest.json failure falls back to shipped rigged pack for NPCs (tries=${manifestTries}, skin=${fallbackSkin})`)
+
+        // Once the network recovers, the cooldown retry fetches the full manifest and upgrades NPCs off the 2-body fallback (#3252).
+        const triesBeforeRecover = manifestTries
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/characters/manifest.json')) {
+            manifestTries++
+            return { ok: true, status: 200, json: async () => manifestJson }
+          }
+          return serve(url, init)
+        }
+        mock.timers.tick(30_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 41 + f * 0.1)
+        }
+        const upgradedSkin = realFolk.characters?.avatarFor(npc)
+        check(manifestTries > triesBeforeRecover && Boolean(upgradedSkin?.startsWith('resident-')) && realFolk.characters?.claim(npc) === 'skinned',
+          `manifest.json cooldown retry upgrades NPCs from fallback to full resident roster (tries=${triesBeforeRecover}->${manifestTries}, skin=${upgradedSkin})`)
+        realFolk.destroy()
+      }
+
+      // Short total network outage failing all 3 initial player attempts still recovers on cooldown when network returns (#3252).
+      {
+        let outage = true
+        let playerFetches = 0
+        globalThis.fetch = async (url, init) => {
+          if (String(url).endsWith('/player-one.chr') || String(url).endsWith('/style-c.chr')) playerFetches++
+          if (outage) return { ok: false, status: 503 }
+          return serveWithManifest(url, init)
+        }
+        const realFolk = await makeFolk([own])
+        const recovered = boot('', { folk: realFolk })
+        // Exhaust initial chosen attempt, 1 s retry, and backup attempt while network is down.
+        await flushAsync(10)
+        mock.timers.tick(1_500)
+        await flushAsync(10)
+        realFolk.prepare(folkTarget, folkView, 2)
+        const duringOutageAvatar = recovered.avatar.status().playerAvatar
+        const duringOutageClaim = realFolk.characters?.claim(own) ?? 'hidden'
+        // Restore network and advance past the 30 s cooldown.
+        outage = false
+        mock.timers.tick(30_000)
+        for (let f = 0; f < 6; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 33 + f * 0.1)
+        }
+        const afterAvatar = recovered.avatar.status().playerAvatar
+        const afterClaim = realFolk.characters?.claim(own)
+        check(playerFetches >= 4 && duringOutageAvatar === null && duringOutageClaim === 'hidden' && afterAvatar === 'player-one' && afterClaim === 'skinned',
+          `short network outage recovers default player on cooldown (fetches=${playerFetches}, during=${duringOutageAvatar}/${duringOutageClaim}, after=${afterAvatar}/${afterClaim})`)
+        realFolk.destroy()
+      }
+
+      // #3252 Round 2 regression gates: keep retrying desired player body after Settings/use() failure,
+      // same-skin re-pick, pre-default use() failure, or GPU device loss while offline; stop on clear()/detach.
+      {
+        const { mySkin, setSkin } = await import('../../../engine/page/player-look.ts')
+        const prevSkin = mySkin()
+        try {
+          // Scenario 1: Initial default attempts fail during outage, then player picks a body in Settings -> recovers on cooldown.
+          {
+            setSkin('player-one')
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s1 = boot('', { folk: realFolk })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            setSkin('resident-03-marina-runner')
+            await flushAsync(10)
+            const duringOutage = s1.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 60 + f * 0.1)
+            }
+            const after = s1.avatar.status().playerAvatar
+            const claim = realFolk.characters?.claim(own) ?? 'hidden'
+            check(duringOutage === null && after === 'resident-03-marina-runner' && claim === 'skinned',
+              `Settings pick during outage recovers chosen body on cooldown (during=${duringOutage}, after=${after}/${claim})`)
+            realFolk.destroy()
+          }
+
+          // Scenario 2: Re-picking the same body once network is back (via Settings setSkin early-return AND via direct ctrl.use).
+          {
+            setSkin('player-one')
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s2a = boot('', { folk: realFolk })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            setSkin('resident-05-dog-walker')
+            await flushAsync(10)
+            outage = false
+            setSkin('resident-05-dog-walker')
+            await flushAsync(10)
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 70 + f * 0.1)
+            }
+            const afterSameSetSkin = s2a.avatar.status().playerAvatar
+            const claimSameSetSkin = realFolk.characters?.claim(own) ?? 'hidden'
+            realFolk.destroy()
+
+            outage = true
+            const realFolk2 = await makeFolk([own])
+            const s2b = boot('', { folk: realFolk2 })
+            await flushAsync(10)
+            mock.timers.tick(1_500)
+            await flushAsync(10)
+            await s2b.avatar.use('resident-05-dog-walker').catch(() => null)
+            outage = false
+            await s2b.avatar.use('resident-05-dog-walker')
+            realFolk2.prepare(folkTarget, folkView, 75)
+            const afterSameUse = s2b.avatar.status().playerAvatar
+            const claimSameUse = realFolk2.characters?.claim(own) ?? 'hidden'
+            realFolk2.destroy()
+
+            check(afterSameSetSkin === 'resident-05-dog-walker' && claimSameSetSkin === 'skinned'
+              && afterSameUse === 'resident-05-dog-walker' && claimSameUse === 'skinned',
+              `re-picking same body after outage recovers via cooldown setSkin (${afterSameSetSkin}/${claimSameSetSkin}) and immediate use() (${afterSameUse}/${claimSameUse})`)
+          }
+
+          // Scenario 3: Explicit use(id) before default is equipped fails during outage -> recovers on cooldown.
+          {
+            let outage = true
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s3 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+            await s3.avatar.use('resident-03-marina-runner').catch(() => null)
+            const duringOutage = s3.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              realFolk.prepare(folkTarget, folkView, 80 + f * 0.1)
+            }
+            const after = s3.avatar.status().playerAvatar
+            const claim = realFolk.characters?.claim(own) ?? 'hidden'
+            check(duringOutage === null && after === 'resident-03-marina-runner' && claim === 'skinned',
+              `pre-default use() failure during outage recovers chosen body on cooldown (during=${duringOutage}, after=${after}/${claim})`)
+            realFolk.destroy()
+          }
+
+          // Scenario 4: GPU device loss while offline after player-one was already worn -> recovers on cooldown when network returns.
+          {
+            let outage = false
+            globalThis.fetch = async (url, init) => outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            const realFolk = await makeFolk([own])
+            const s4 = boot('', { folk: realFolk })
+            await flushAsync(10)
+            const beforeLoss = s4.avatar.status().playerAvatar
+            outage = true
+            const nextFolk = await makeFolk([own])
+            await s4.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+            nextFolk.prepare(folkTarget, folkView, 90)
+            const duringOutage = s4.avatar.status().playerAvatar
+            outage = false
+            mock.timers.tick(30_000)
+            for (let f = 0; f < 6; f++) {
+              await flushAsync(10)
+              nextFolk.prepare(folkTarget, folkView, 121 + f * 0.1)
+            }
+            const after = s4.avatar.status().playerAvatar
+            const claim = nextFolk.characters?.claim(own) ?? 'hidden'
+            check(beforeLoss === 'player-one' && duringOutage === null && after === 'player-one' && claim === 'skinned',
+              `GPU rebind failure while offline recovers player body on cooldown (before=${beforeLoss}, during=${duringOutage}, after=${after}/${claim})`)
+            nextFolk.destroy()
+            realFolk.destroy()
+          }
+
+          // Guard: clear() and detach() stop player retries strictly.
+          {
+            let outage = true
+            let postStopFetches = 0
+            let counting = false
+            globalThis.fetch = async (url, init) => {
+              if (counting) postStopFetches++
+              return outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+            }
+            const clearFolk = await makeFolk([own])
+            const cleared = boot('', { folk: clearFolk, afterNearPaint: new Promise(() => {}) })
+            await cleared.avatar.use('resident-03-marina-runner').catch(() => null)
+            cleared.avatar.clear()
+            outage = false
+            counting = true
+            mock.timers.tick(90_000)
+            await flushAsync(10)
+            const clearAvatar = cleared.avatar.status().playerAvatar
+            const clearFetches = postStopFetches
+            clearFolk.destroy()
+
+            outage = true
+            counting = false
+            postStopFetches = 0
+            const detachFolk = await makeFolk([own])
+            const detached = boot('', { folk: detachFolk, afterNearPaint: new Promise(() => {}) })
+            await detached.avatar.use('resident-03-marina-runner').catch(() => null)
+            detachFolk.destroy()
+            outage = false
+            counting = true
+            mock.timers.tick(90_000)
+            await flushAsync(10)
+            const detachFetches = postStopFetches
+            check(clearAvatar === null && clearFetches === 0 && detachFetches === 0,
+              `clear() and detach() stop player retries strictly (clearAvatar=${clearAvatar}, clearFetches=${clearFetches}, detachFetches=${detachFetches})`)
+          }
+
+          // #3252 Round 3 regression gates: generation-keyed retryInFlight, non-blanking body swaps,
+          // cached animated fallback on first restored frame after rebindGpu(), and prevDesired race.
+          {
+            const bodyA = 'resident-03-marina-runner'
+            const bodyB = 'resident-05-dog-walker'
+
+            // R3-1: Desktop body change with hung older retry + late failure -> desired body B recovers.
+            setBudgetTier('desktop')
+            try {
+              let failA = true
+              let failB = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r1 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+              await r1.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-1: retry A should be hung in flight')
+              await r1.avatar.use(bodyB).catch(() => null)
+              failB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 200 + f * 0.1)
+              }
+              releaseA({ ok: false, status: 503 })
+              await flushAsync(10)
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 4; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 231 + f * 0.1)
+              }
+              const after = r1.avatar.status().playerAvatar
+              const claim = realFolk.characters?.claim(own) ?? 'hidden'
+              check(after === bodyB && claim === 'skinned',
+                `R3-1 desktop hung retry A + late failure still recovers desired body B (after=${after}/${claim})`)
+              realFolk.destroy()
+            } finally {
+              setBudgetTier('phone')
+            }
+
+            // R3-2: Desktop body change with hung older retry + late success -> A never hijacks/cancels B; B recovers.
+            setBudgetTier('desktop')
+            try {
+              let failA = true
+              let failB = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r2 = boot('', { folk: realFolk, afterNearPaint: new Promise(() => {}) })
+              await r2.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-2: retry A should be hung in flight')
+              await r2.avatar.use(bodyB).catch(() => null)
+              // First 30 s tick for B fires while A is still hung and B is still offline -> must reschedule B.
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              // Now A settles with a late 200 success -> must NOT equip A or cancel B's retry.
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await flushAsync(10)
+              const afterLateA = r2.avatar.status().playerAvatar
+              // Network returns for B -> next 30 s cooldown equips desired B.
+              failB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                realFolk.prepare(folkTarget, folkView, 260 + f * 0.1)
+              }
+              const after = r2.avatar.status().playerAvatar
+              const claim = realFolk.characters?.claim(own) ?? 'hidden'
+              check(afterLateA === null && after === bodyB && claim === 'skinned',
+                `R3-2 desktop hung retry A + late success does not hijack/cancel B (afterLateA=${afterLateA}, after=${after}/${claim})`)
+              realFolk.destroy()
+            } finally {
+              setBudgetTier('phone')
+            }
+
+            // R3-3: Phone graphics recovery (rebindGpu) with hung older retry -> recovers when online,
+            // and attaches cached animated backup immediately on the first restored frame.
+            {
+              // 3a: Total offline during rebindGpu while old retry A is hung -> recovers A once online.
+              let outage = true
+              let hangA = false
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`) && hangA) {
+                  hangA = false
+                  return new Promise((resolve) => { releaseA = resolve })
+                }
+                return outage ? { ok: false, status: 503 } : serveWithManifest(url, init)
+              }
+              const oldFolk = await makeFolk([own])
+              const r3a = boot('', { folk: oldFolk, afterNearPaint: new Promise(() => {}) })
+              await r3a.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-3a: retry A should be hung in flight on phone')
+              const nextFolk = await makeFolk([own])
+              await r3a.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              outage = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 290 + f * 0.1)
+              }
+              releaseA({ ok: false, status: 503 })
+              await flushAsync(10)
+              const offlineRebindAfter = r3a.avatar.status().playerAvatar
+              const offlineRebindClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              nextFolk.destroy()
+              oldFolk.destroy()
+
+              // 3b: Cached animated backup (player-one) available during rebindGpu while desired body A is offline ->
+              // animated body visible immediately on the FIRST restored frame, then upgrades to A when network returns.
+              let failA = true
+              hangA = false
+              releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return failA ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const oldFolkB = await makeFolk([own])
+              const r3b = boot('', { folk: oldFolkB, afterNearPaint: new Promise(() => {}) })
+              await r3b.avatar.use(bodyA).catch(() => null)
+              hangA = true
+              mock.timers.tick(30_000)
+              await flushAsync(10)
+              assert.ok(releaseA, 'R3-3b: retry A should be hung in flight before rebindGpu')
+              const restoredFolk = await makeFolk([own])
+              await r3b.avatar.rebindGpu({ device, march: folkMarch, folk: restoredFolk })
+              restoredFolk.prepare(folkTarget, folkView, 320)
+              const firstFrameAvatar = r3b.avatar.status().playerAvatar
+              const firstFrameClaim = restoredFolk.characters?.claim(own) ?? 'hidden'
+              failA = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                restoredFolk.prepare(folkTarget, folkView, 351 + f * 0.1)
+              }
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await flushAsync(10)
+              const cachedRebindAfter = r3b.avatar.status().playerAvatar
+              const cachedRebindClaim = restoredFolk.characters?.claim(own) ?? 'hidden'
+              restoredFolk.destroy()
+              oldFolkB.destroy()
+
+              check(
+                offlineRebindAfter === bodyA && offlineRebindClaim === 'skinned'
+                && firstFrameAvatar === 'player-one' && firstFrameClaim === 'skinned'
+                && cachedRebindAfter === bodyA && cachedRebindClaim === 'skinned',
+                `R3-3 phone rebindGpu with hung retry recovers offline (${offlineRebindAfter}/${offlineRebindClaim}) and shows cached animated backup on first restored frame (${firstFrameAvatar}/${firstFrameClaim} -> ${cachedRebindAfter}/${cachedRebindClaim})`,
+              )
+            }
+
+            // R3-4: Switching bodies while worn / prevDesired race: player-one worn, use(A) hangs, use(B) fails,
+            // and GPU rebinds -> animated player stays visible & desired body B recovers (never abandoned A).
+            setBudgetTier('desktop')
+            try {
+              let failB = true
+              let failPlayerOne = false
+              let hangA = true
+              let releaseA = null
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyA}.chr`)) {
+                  if (hangA) {
+                    hangA = false
+                    return new Promise((resolve) => { releaseA = resolve })
+                  }
+                  return serveWithManifest(url, init)
+                }
+                if (s.endsWith(`/${bodyB}.chr`)) {
+                  return failB ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                if (s.endsWith('/player-one.chr') || s.endsWith('/style-c.chr')) {
+                  return failPlayerOne ? { ok: false, status: 503 } : serveWithManifest(url, init)
+                }
+                return serveWithManifest(url, init)
+              }
+              const realFolk = await makeFolk([own])
+              const r4 = boot('', { folk: realFolk })
+              await flushAsync(10)
+              assert.equal(r4.avatar.status().playerAvatar, 'player-one')
+              const hungUseA = r4.avatar.use(bodyA).catch(() => null)
+              await flushAsync(6)
+              assert.ok(releaseA, 'R3-4: use(A) should hang while player-one stays worn')
+              const duringHangA = r4.avatar.status().playerAvatar
+              await r4.avatar.use(bodyB).catch(() => null)
+              const afterFailedB = r4.avatar.status().playerAvatar
+              const claimAfterFailedB = realFolk.characters?.claim(own) ?? 'hidden'
+
+              // Rebind with player-one cached/available and B still offline -> player-one stays visible on first restored frame.
+              const nextFolk = await makeFolk([own])
+              await r4.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              nextFolk.prepare(folkTarget, folkView, 380)
+              const firstRestoredAvatar = r4.avatar.status().playerAvatar
+              const firstRestoredClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+
+              // Settle abandoned hung use(A) with late success -> must NOT equip abandoned A.
+              releaseA(await serveWithManifest(`/characters/${bodyA}.chr`))
+              await hungUseA
+              await flushAsync(10)
+              const afterLateA = r4.avatar.status().playerAvatar
+
+              // Also verify totally offline rebindGpu still recovers desired B (not abandoned A).
+              failPlayerOne = true
+              const offlineFolk = await makeFolk([own])
+              await r4.avatar.rebindGpu({ device, march: folkMarch, folk: offlineFolk })
+              failB = false
+              failPlayerOne = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                offlineFolk.prepare(folkTarget, folkView, 411 + f * 0.1)
+              }
+              const recoveredAvatar = r4.avatar.status().playerAvatar
+              const recoveredClaim = offlineFolk.characters?.claim(own) ?? 'hidden'
+              offlineFolk.destroy()
+              nextFolk.destroy()
+              realFolk.destroy()
+
+              check(
+                duringHangA === 'player-one'
+                && afterFailedB === 'player-one' && claimAfterFailedB === 'skinned'
+                && firstRestoredAvatar === 'player-one' && firstRestoredClaim === 'skinned'
+                && afterLateA === 'player-one'
+                && recoveredAvatar === bodyB && recoveredClaim === 'skinned',
+                `R3-4 worn body swap + prevDesired race keeps animated player visible and recovers B, not abandoned A (hangA=${duringHangA}, failB=${afterFailedB}/${claimAfterFailedB}, restored=${firstRestoredAvatar}/${firstRestoredClaim}, lateA=${afterLateA}, recovered=${recoveredAvatar}/${recoveredClaim})`,
+              )
+            } finally {
+              setBudgetTier('phone')
+            }
+
+            // R4-1: Successful rebindGpu() with a worn player MUST still restore resident roster, NPC default, and per-NPC overrides.
+            {
+              globalThis.fetch = serveWithManifest
+              const ped = { seed: 9101, sfResident: true, at: [10, 0, -40], yaw: 0 }
+              const vip = { seed: 9102, sfResident: true, at: [20, 0, -40], yaw: 0 }
+              const oldFolk = await makeFolk([own, ped, vip])
+              const r41 = boot('', { folk: oldFolk })
+              await flushAsync(14)
+              await r41.avatar.setNpcDefault('style-c')
+              await r41.avatar.setNpc(vip.seed, bodyA)
+              await flushAsync(10)
+              oldFolk.prepare(folkTarget, folkView, 440)
+              assert.equal(r41.avatar.status().playerAvatar, 'player-one')
+              const nextFolk = await makeFolk([own, ped, vip])
+              await r41.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 445 + f * 0.1)
+              }
+              const stats = r41.avatar.status()
+              const playerClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              const pedClaim = nextFolk.characters?.claim(ped) ?? 'hidden'
+              const vipClaim = nextFolk.characters?.claim(vip) ?? 'hidden'
+              const vipSkin = nextFolk.characters?.avatarFor(vip)
+              nextFolk.destroy()
+              oldFolk.destroy()
+              check(
+                stats.playerAvatar === 'player-one' && playerClaim === 'skinned'
+                && stats.npcDefaultAvatar === 'style-c'
+                && vipSkin === bodyA
+                && pedClaim === 'skinned' && vipClaim === 'skinned',
+                `R4-1 rebindGpu with worn player preserves NPC roster, default, and overrides (player=${stats.playerAvatar}/${playerClaim}, npcDefault=${stats.npcDefaultAvatar}, vipSkin=${vipSkin}, ped=${pedClaim}, vip=${vipClaim})`,
+              )
+            }
+
+            // R4-2: Slow/hanging desired body during GPU recovery equips previously worn player-one immediately without blocking, then upgrades to B.
+            setBudgetTier('desktop')
+            try {
+              let hangB = true
+              const pendingB = []
+              globalThis.fetch = async (url, init) => {
+                const s = String(url)
+                if (s.endsWith(`/${bodyB}.chr`) && hangB) {
+                  return new Promise((resolve) => { pendingB.push(resolve) })
+                }
+                return serveWithManifest(url, init)
+              }
+              const oldFolk = await makeFolk([own])
+              const r42 = boot('', { folk: oldFolk })
+              await flushAsync(10)
+              assert.equal(r42.avatar.status().playerAvatar, 'player-one')
+              const hungUseB = r42.avatar.use(bodyB).catch(() => null)
+              await flushAsync(6)
+              assert.ok(pendingB.length >= 1, 'R4-2: use(B) should hang before rebindGpu')
+              const nextFolk = await makeFolk([own])
+              await r42.avatar.rebindGpu({ device, march: folkMarch, folk: nextFolk })
+              nextFolk.prepare(folkTarget, folkView, 470)
+              const firstFrameAvatar = r42.avatar.status().playerAvatar
+              const firstFrameClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              // Now B becomes reachable; next 30 s cooldown upgrades from player-one to desired B.
+              hangB = false
+              mock.timers.tick(30_000)
+              for (let f = 0; f < 6; f++) {
+                await flushAsync(10)
+                nextFolk.prepare(folkTarget, folkView, 501 + f * 0.1)
+              }
+              while (pendingB.length > 0) pendingB.shift()({ ok: false, status: 503 })
+              await hungUseB
+              await flushAsync(6)
+              const upgradedAvatar = r42.avatar.status().playerAvatar
+              const upgradedClaim = nextFolk.characters?.claim(own) ?? 'hidden'
+              nextFolk.destroy()
+              oldFolk.destroy()
+              check(
+                firstFrameAvatar === 'player-one' && firstFrameClaim === 'skinned'
+                && upgradedAvatar === bodyB && upgradedClaim === 'skinned',
+                `R4-2 rebindGpu during hanging use(B) equips worn player-one immediately then upgrades to B (first=${firstFrameAvatar}/${firstFrameClaim}, upgraded=${upgradedAvatar}/${upgradedClaim})`,
+              )
+            } finally {
+              setBudgetTier('phone')
+            }
+          }
+        } finally {
+          setSkin(prevSkin)
+        }
+      }
+
+      // Partial manifest with specialists populated and incomplete resident list still skins ordinary NPCs (#3252).
+      {
+        const specialistOnlyManifest = {
+          version: 1,
+          characters: [
+            { name: 'npc-s01-sfpd-patrol', file: 'npc-s01-sfpd-patrol.chr' },
+            { name: 'resident-01-tech-founder', file: 'resident-01-tech-founder.chr' },
+          ],
+        }
+        globalThis.fetch = async (url, init) => String(url).endsWith('/characters/manifest.json')
+          ? { ok: true, status: 200, json: async () => specialistOnlyManifest }
+          : serve(url, init)
+        const specialist = { seed: 43, sfSpecialist: 'npc-s01-sfpd-patrol', at: [15, 0, -40], yaw: 0 }
+        const realFolk = await makeFolk([own, npc, specialist])
+        boot('', {
+          folk: realFolk,
+          sfResidents: true,
+          defaultResidentSkins: true,
+        })
+        for (let f = 0; f < 8; f++) {
+          await flushAsync(10)
+          realFolk.prepare(folkTarget, folkView, 50 + f * 0.1)
+        }
+        const npcSkin = realFolk.characters?.avatarFor(npc)
+        const specSkin = realFolk.characters?.avatarFor(specialist)
+        check((npcSkin === 'style-c' || npcSkin === 'player-one') && specSkin === 'npc-s01-sfpd-patrol' && realFolk.characters?.claim(npc) === 'skinned' && realFolk.characters?.claim(specialist) === 'skinned',
+          `partial specialist manifest skins both specialists and ordinary NPCs (npc=${npcSkin}, specialist=${specSkin})`)
+        realFolk.destroy()
+      }
+
+      // `?avatar=0` no longer falls back to a voxel figure: default rigged player avatar still loads.
+      globalThis.fetch = serveWithManifest
+      const ignored = boot('avatar=0')
+      await flushAsync(10)
+      check(ignored.avatar.status().playerAvatar === 'player-one' && ignored.folk.characters?.claim(own) === 'skinned',
+        '?avatar=0 does not disable rigged characters or fall back to a voxel figure')
+      ignored.folk.characters?.destroy()
+
+      // Non-SF worlds (`/city`, generated towns where `WORLD.release === null`) still equip default player + residents (#3252).
+      {
+        const { defaultAvatarConfig } = await import('../../../engine/page/avatar-api.ts')
+        const cityDefault = defaultAvatarConfig({ stageWorkbench: false, local: null, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const cityNoPeople = defaultAvatarConfig({ stageWorkbench: false, local: null, query: new URLSearchParams('people=0'), playerSkin: 'player-one' })
+        const workbench = defaultAvatarConfig({ stageWorkbench: true, local: null, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const landing = defaultAvatarConfig({ stageWorkbench: false, local: {}, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        const sfLocal = defaultAvatarConfig({ stageWorkbench: false, local: { street: {}, residentSkins: true, playerAvatar: 'player-one' }, query: new URLSearchParams(''), playerSkin: 'player-one' })
+        check(
+          cityDefault.sfResidents === true && cityDefault.defaultResidentSkins === true && cityDefault.defaultPlayerAvatar === 'player-one'
+          && cityNoPeople.sfResidents === false && cityNoPeople.defaultResidentSkins === false && cityNoPeople.defaultPlayerAvatar === 'player-one'
+          && workbench.sfResidents === false && workbench.defaultPlayerAvatar === undefined
+          && landing.sfResidents === false && landing.defaultPlayerAvatar === undefined
+          && sfLocal.sfResidents === true && sfLocal.defaultResidentSkins === true && sfLocal.defaultPlayerAvatar === 'player-one',
+          'defaultAvatarConfig enables skinned player + resident roster on /city (non-SF release) while keeping workbench & landing zero-cost',
+        )
+      }
+    } finally { mock.timers.reset() }
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap
     globalThis.fetch = prevFetch
@@ -595,6 +1436,10 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
     check(world.maxWorkerWasmBytes === (24 << 20),
       `World phone maxWorkerWasmBytes tightened to 24 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
     world.close?.()
+    const { BrickPages } = await import('../../../engine/page/paged-bricks.ts')
+    const pages = new BrickPages(null, 1 << 20, [], { podium: false, furniture: false, fine: false })
+    pages.close()
+    assert.equal(new URL(spawnedUrls.at(-1)).searchParams.get('tier'), 'phone', 'paged worker needs the phone survey budget')
     // The worker is told the tier the page resolved, not the one the hardware suggests (`?tier=tablet`, a saved choice).
     setBudgetTier('tablet')
     try {

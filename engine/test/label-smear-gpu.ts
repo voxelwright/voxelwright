@@ -253,8 +253,19 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
         anew() { fresh = true; taa.reset() },
         shown: () => readPicture(taa.texture, W, H),
         raw: () => readPicture(colour, w, h),
-        /** Without a character they are the voxel figure, whose body is drawn too. */
-        figure(on: boolean) { crowd.characters = on ? null : character },
+        /** Without a character renderer attached, unclaimed people stay hidden (zero voxel figures). */
+        unclaimed(on: boolean) { crowd.characters = on ? null : character },
+        /** Adds a carried box prop on the skinned person so the box pass and plate pass share a frame. */
+        carryBox(on: boolean) {
+          if (on) {
+            (person as any).handR = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1, person.at[0] + 2, person.at[1] + 10, person.at[2]])
+            ;(person as any).look = { carry: [{ on: 'handR', at: [0, 0, 0], size: [1.5, 1.5, 1.5], colour: '#cc4433' }] }
+          } else {
+            delete (person as any).handR
+            delete (person as any).look
+          }
+        },
+        drawn: () => ({ ...crowd.drawn }),
         /** Without a name, and with nothing said, there is no plate over them. */
         nameless(on: boolean) { person.name = on ? '' : 'Nico' },
         /** Another person 6 m to the right of them, the same but for what is given. */
@@ -378,7 +389,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       'nobody moves': { at: [60], moment: () => ({ cam: camera([-7, 30, -110], -0.16), at: HOME, says: LINE }) },
     }
     const walks: { scale: number; walk: string; frame: number; rect: Rect; like: number; contrast: number; edge: number; band: number; rest: number; most: number; through: number; ground: number; off: number; unknown: number; ages: number | null; young: number[] }[] = []
-    const figures: { scale: number; off: number; unknown: number; moved: number }[] = []
+    const carried: { scale: number; off: number; unknown: number; moved: number; unclaimedPeople: number; unclaimedBoxes: number }[] = []
     const pairs: { pair: string; scale: number; told: { v: number[]; unknown: number }[] }[] = []
     const gone: { scale: number; frame: number; off: number }[] = []
     const passed: { scale: number; pass: string; plate: number; most: number; lost: number }[] = []
@@ -412,13 +423,16 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
           if (anew) await shoot(`${scale} ${walk} ${k} no plate`, without, r)
         }
       }
-      // The same plate over the voxel figure, which has a body and a past of its own in the same pass.
-      moving.forget(); moving.figure(true)
+      // Without a character renderer, unclaimed people draw 0 voxel boxes; with a skinned character carrying a box prop in the same pass, the plate keeps its own motion.
       const { moment } = WALKS['they run past, the camera still']
+      moving.forget(); moving.unclaimed(true)
+      moving.step(moment(0))
+      const noChar = moving.drawn()
+      moving.unclaimed(false); moving.forget(); moving.carryBox(true)
       for (let k = 0; k < 4; k++) moving.step(moment(k))
       const told = await moving.motion(moment(3)), now = foot(moment(3)), then = foot(moment(2)), moved = (then[0] - now[0]) * W
-      figures.push({ scale, off: Math.hypot(told.v[0] - moved, told.v[1] - (then[1] - now[1]) * H), unknown: told.unknown, moved })
-      moving.figure(false)
+      carried.push({ scale, off: Math.hypot(told.v[0] - moved, told.v[1] - (then[1] - now[1]) * H), unknown: told.unknown, moved, unclaimedPeople: noChar.people, unclaimedBoxes: noChar.boxes })
+      moving.carryBox(false)
       // The plate goes, and the wall behind it is whole at once.
       const shut = WALKS['nobody moves'].moment(0), none = { ...shut, says: '' }
       moving.forget(); bare.forget()
@@ -481,12 +495,12 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
       }
       eye.destroy(); bare.destroy()
     }
-    return { walks, figures, gone, passed, pairs, hidden, shots, errors: gpuErrors }
+    return { walks, carried, gone, passed, pairs, hidden, shots, errors: gpuErrors }
   }, Boolean(pictures))
 
   for (const [name, png] of result.shots) writeFileSync(join(pictures!, `${name.replaceAll(/[ ,]+/g, '-')}.png`), Buffer.from(png, 'base64'))
   check(result.errors.length === 0, `the plate, the street and the temporal pass draw without a GPU error${result.errors.length ? `: ${result.errors[0]}` : ''}`)
-  if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, figures: result.figures, pairs: result.pairs, hidden: result.hidden }, null, 1))
+  if (pictures) writeFileSync(join(pictures, 'numbers.json'), JSON.stringify({ walks: result.walks, carried: result.carried, pairs: result.pairs, hidden: result.hidden }, null, 1))
   for (const w of result.walks) {
     const say = `${w.walk}, frame ${w.frame}, at ${w.scale}`
     const far = w.walk === 'only a name, far off', like = far ? FAR_LIKE : LIKE, contrast = far ? FAR_CONTRAST : CONTRAST
@@ -498,7 +512,7 @@ struct Vis { @location(0) v0: vec4u, @location(1) v1: vec4f }
     if (w.walk === 'a new line on the way' && w.frame === 130) check(w.unknown === 1, `${say}: new words say they have no past (${w.unknown} of them)`)
     else check(w.unknown === 0 && w.off < OFF, `${say}: the plate carries its own motion (${w.off.toFixed(3)} px off, ${w.unknown} without a past)`)
   }
-  for (const f of result.figures) check(f.unknown === 0 && f.off < OFF && Math.abs(f.moved) > 1, `at ${f.scale}: so does the plate over a voxel figure (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
+  for (const f of result.carried) check(f.unclaimedPeople === 0 && f.unclaimedBoxes === 0 && f.unknown === 0 && f.off < OFF && Math.abs(f.moved) > 1, `at ${f.scale}: unclaimed people draw 0 voxel boxes (${f.unclaimedPeople}/${f.unclaimedBoxes}) and a plate over a skinned carrier keeps its own motion (${f.off.toFixed(3)} px off of ${f.moved.toFixed(2)}, ${f.unknown} without a past)`)
   for (const g of result.gone) check(g.off <= EDGE, `at ${g.scale}: ${g.frame} after the plate went, the picture there is the one without a plate (${g.off.toFixed(4)})`)
   // (Something is lost: what the plate has left is there. A tenth over for its rim.)
   for (const p of result.passed) check(p.lost > p.plate / 2 && p.lost <= p.most * 1.1, `at ${p.scale}: shooting past a person, ${p.pass}, takes the past from no more than round their plate's place (${(p.lost * 100).toFixed(1)}% of the screen, at most ${(p.most * 110).toFixed(1)}%; the plate ${(p.plate * 100).toFixed(1)}%)`)

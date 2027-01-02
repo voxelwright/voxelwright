@@ -74,27 +74,27 @@ export interface CharacterRendererStats {
   readonly nearestLeftOut: number
 }
 
-/** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
-export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
+/** How `claim` places a person this frame: drawn skinned, or hidden until a rigged character claims them. */
+export type CharacterPlacement = 'skinned' | 'hidden'
 
 /** The rods a body is given as in `CharacterRenderer.selfLit`, and the floats they and the place it stands on take. */
 export const SELF_LIT_LIMBS = 13
 export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
 
 export interface CharacterRenderer {
-  /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
+  /** Resolves the avatar id that should draw this `Person`, or `null` when none is loaded/assigned yet. */
   avatarFor(p: Person): string | null
   /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
   load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
   /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */
   loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
-  /** Sets the local player's avatar (pass `null` to return to the voxel figure). */
+  /** Sets the local player's avatar (pass `null` to clear). */
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
-  /** The recordings the player's body can climb by (traverse.ts): none for the voxel figure. */
+  /** The recordings the player's body can climb by (traverse.ts): empty until a character is equipped. */
   playerTakes(): Takes
   /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */
   playerTreads(): number
-  /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
+  /** Sets an optional default avatar for all NPCs (pass `null` to clear). */
   setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
   /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */
   setNpcAvatar(seed: number, avatarId: string | null): void
@@ -110,9 +110,9 @@ export interface CharacterRenderer {
    */
   beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
   /**
-   * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
-   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097), under an open canopy
-   * neither (#2405: people.ts `drawCanopy` hangs it over them). Only someone with no character is left to `figure()`.
+   * Places a `Person` for this frame (`distCells` = distance from camera eye). Every person renders skinned or,
+   * past the draw radius, crowd budget, or while loading, stays hidden (#1097/#3252); canopies hang over the
+   * skinned body (#2405: `people.ts` `drawCanopy`).
    * `from`: the eye of the picture, for one it may be too near to (`Person.nearEye`).
    */
   claim(p: Person, distCells?: number, from?: EyeView): CharacterPlacement

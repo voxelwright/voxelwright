@@ -275,23 +275,45 @@ try {
       covered: count(cur, () => true),
     }
 
-    // ── A figure walking in place ──
+    // ── A skinned carrier's held prop moving in place (`drawHandCarry` box velocity) ──
     setSunSide(512)
     const sun = new SunMaps(device, 1, [0.3, 0.8, 0.5])
     const globals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const panes = device.createTexture({ size, format: PANES_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
     const march = { globals, sun, panes: () => panes, localLights: { buffer: lights } }
     const crowd = await people(device, 'rgba8unorm', march)
-    const walker = { at: [516000.5, 20, 664000.5], yaw: 0, seed: 4242, walking: 1, stride: 0.1 }
+    crowd.characters = { beginFrame() {}, claim: () => 'skinned', prepare: () => false, record() {}, recordAux() {}, castsOwnShadows: true }
+    const handR = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 516000.5, 29, 664000.5])
+    const setHandSwing = (angle) => {
+      const c = Math.cos(angle), s = Math.sin(angle)
+      // Pitch the hand frame forward/back and sweep its position across Z while the person's root stands still.
+      handR[0] = 1; handR[1] = 0; handR[2] = 0
+      handR[3] = 0; handR[4] = c; handR[5] = -s
+      handR[6] = 0; handR[7] = s; handR[8] = c
+      handR[9] = walker.at[0]
+      handR[10] = walker.at[1] + 9 + Math.sin(angle) * 1.5
+      handR[11] = walker.at[2] + Math.sin(angle) * 4.5
+    }
+    const walker = {
+      at: [516000.5, 20, 664000.5], yaw: 0, seed: 4242, walking: 1, stride: 0.1,
+      handR,
+      look: {
+        carry: [
+          { on: 'handR', at: [0, 0, 0], size: [4.5, 6.5, 4.5], colour: '#cc5533' },
+          { on: 'handR', at: [0, 3.8, 0], size: [3.2, 2.2, 3.2], colour: '#3366bb' },
+        ],
+      },
+    }
+    setHandSwing(0.0)
     crowd.from.push(() => [walker])
-    // From the walker's right, level with the hips: the stride swings across the picture.
+    // From the carrier's right, level with the prop: the hand swing moves across the picture while the root stands still.
     const personView = (shift = 0) => ({ eye: [walker.at[0] + 24, walker.at[1] + 9, walker.at[2] + shift], ...basis([-1, 0, 0]), tanHalf: 0.5 })
     const drawPerson = async (view, prev) => {
       if (!crowd.prepare(target, view, 0, true, temporal(prev))) return null
       return draw((pass) => crowd.record(pass))
     }
     const p0 = await drawPerson(personView(), personView())
-    walker.stride = 0.14
+    setHandSwing(0.18)
     const p1 = await drawPerson(personView(), personView())
     let moving = 0, covered = 0, maxMotion = 0, sentinels = 0
     for (let i = 0; i < W * H; i++) {
@@ -304,22 +326,32 @@ try {
     }
     const firstSentinel = count(p0, (i) => sentinel(p0, i)), firstCovered = count(p0, () => true)
     const walkReproject = reproject(p0, p1)
-    // The camera slides 1.5 cells as the stride goes on.
-    walker.stride = 0.18
+    // The camera slides 1.5 cells as the hand swing goes on.
+    setHandSwing(0.36)
     const p2 = await drawPerson(personView(1.5), personView(0))
     const slideReproject = reproject(p1, p2)
     // Teleported 30 m: no history for any box; then it comes back.
     walker.at = [walker.at[0], walker.at[1], walker.at[2] + 300]
-    walker.stride = 0.22
+    setHandSwing(0.45)
     const p3 = await drawPerson(personView(), personView())
-    walker.stride = 0.26
+    setHandSwing(0.60)
     const p4 = await drawPerson(personView(), personView())
-    // Moving an extra from chest to hand keeps boxCount equal but shifts intervening indices: box history must invalidate
-    // cleanly onto root motion (0 px on a still root) rather than smearing mismatched limbs.
-    walker.look = { extra: [{ on: 'chest', at: [0, 0, 1.5], size: [1, 1, 1], colour: 'coat' }] }
+    // Changing prop box topology keeps boxCount equal (2) while altering carry dimensions/colours: box history must invalidate
+    // cleanly onto root motion (0 px on a still root) rather than smearing mismatched boxes.
+    walker.look = {
+      carry: [
+        { on: 'handR', at: [0, 0, 0], size: [4.5, 6.5, 4.5], colour: '#cc5533' },
+        { on: 'handR', at: [0, 3.8, 0], size: [3.2, 2.2, 3.2], colour: '#3366bb' },
+      ],
+    }
     await drawPerson(personView(), personView())
     await drawPerson(personView(), personView())
-    walker.look = { extra: [{ on: 'hand', at: [0, 0, 1.5], size: [1, 1, 1], colour: 'coat' }] }
+    walker.look = {
+      carry: [
+        { on: 'handR', at: [0, 0, 0], size: [4.5, 6.5, 4.5], colour: '#3366bb' },
+        { on: 'handR', at: [0, 3.8, 0], size: [3.2, 2.2, 3.2], colour: '#cc5533' },
+      ],
+    }
     const pTopo = await drawPerson(personView(), personView())
     let topoMaxMotion = 0
     for (let i = 0; i < W * H; i++) {
@@ -330,7 +362,7 @@ try {
     crowd.from.length = 0
     await drawPerson(personView(), personView())
     crowd.from.push(() => [walker])
-    walker.stride = 0.5
+    setHandSwing(0.75)
     const pReattach = await drawPerson(personView(), personView())
     const personOut = {
       covered, moving, maxMotion, sentinels, firstSentinel, firstCovered, walk: walkReproject, slide: slideReproject,
@@ -369,17 +401,17 @@ try {
     `a camera slide moves each wheel pixel by its depth's parallax (mean ${w.hubExpect[0].toFixed(2)} px, mean error ${w.hubGot[0].toFixed(3)} px)`)
   check(w.jumpedCovered > 2000 && w.jumpedSentinel === w.jumpedCovered && w.settledSentinel === 0 && w.settledCovered > 2000,
     `a 30 m jump resets every wheel pixel to the sentinel (${w.jumpedSentinel}/${w.jumpedCovered}) and history returns the next frame (${w.settledSentinel} left)`)
-  check(p.firstCovered > 300 && p.firstSentinel === p.firstCovered, `a figure's first frame writes the no-history sentinel (${p.firstSentinel} of ${p.firstCovered})`)
+  check(p.firstCovered > 300 && p.firstSentinel === p.firstCovered, `a carried prop's first frame writes the no-history sentinel (${p.firstSentinel} of ${p.firstCovered})`)
   check(p.covered > 300 && p.sentinels === 0 && p.moving > 0.1 * p.covered && p.maxMotion > 1,
-    `a figure walking in place moves its limbs on screen though its root stands still (${p.moving} of ${p.covered} px over 0.3 px, most ${p.maxMotion.toFixed(2)} px)`)
+    `a carried prop swinging in place moves on screen though its root stands still (${p.moving} of ${p.covered} px over 0.3 px, most ${p.maxMotion.toFixed(2)} px)`)
   check(p.walk.withVel < 0.8 * p.walk.without && p.walk.ghosts <= p.walk.ghostsWithout,
-    `the walk's last frame fetched through its motion matches better (${p.walk.withVel.toFixed(1)} vs ${p.walk.without.toFixed(1)} mean error; ${p.walk.ghosts} vs ${p.walk.ghostsWithout} pixels landing off the figure)`)
+    `the prop's last frame fetched through its motion matches better (${p.walk.withVel.toFixed(1)} vs ${p.walk.without.toFixed(1)} mean error; ${p.walk.ghosts} vs ${p.walk.ghostsWithout} pixels landing off the prop)`)
   check(p.slide.withVel < 0.6 * p.slide.without,
     `with the camera sliding too (${p.slide.withVel.toFixed(1)} vs ${p.slide.without.toFixed(1)} mean error)`)
   check(p.jumpedCovered > 300 && p.jumpedSentinel === p.jumpedCovered && p.settledSentinel === 0 && p.settledCovered > 300,
-    `a 30 m jump resets the figure to the sentinel (${p.jumpedSentinel}/${p.jumpedCovered}) and its history returns the next frame (${p.settledSentinel} left)`)
+    `a 30 m jump resets the prop to the sentinel (${p.jumpedSentinel}/${p.jumpedCovered}) and its history returns the next frame (${p.settledSentinel} left)`)
   check(p.topoCovered > 300 && p.topoMaxMotion < 0.05,
-    `moving an extra from chest to hand invalidates mismatched box history onto still root motion (max ${p.topoMaxMotion.toFixed(3)} px)`)
+    `changing prop box topology invalidates mismatched box history onto still root motion (max ${p.topoMaxMotion.toFixed(3)} px)`)
   check(p.reattachCovered > 300 && p.reattachSentinel === p.reattachCovered,
     `clearing all people sources drops stale history before reattach (${p.reattachSentinel}/${p.reattachCovered})`)
 } catch (e) {

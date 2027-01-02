@@ -1,6 +1,6 @@
-// Characters in the world's light (#1066): stages one skinned character beside a voxel figure in six lights
-// (noon sun, building shade, night under a street lamp, a storefront at night, a sunny plaza and a rainy street) at play distance, saves the
-// frames and the luminance of the character, the voxel figure, the wall behind them and the ground.
+// Characters in the world's light (#1066): stages two skinned characters (the chosen pack and the canonical donor)
+// in six lights (noon sun, building shade, night under a street lamp, a storefront at night, a sunny plaza and a rainy street)
+// at play distance, saves the frames and the luminance of both characters, the wall behind them and the ground.
 //
 // At night (the lamp and the storefront) it fails when the skinned body reads much brighter than the street it stands
 // in: a body can be no brighter than its clothes' albedo (at most about 4 times the street's) lets it be under the
@@ -75,6 +75,7 @@ try {
     globalThis.lightStage = []
     e.folk.from.push(() => globalThis.lightStage)
     await e.avatar.setNpc(91001, `/characters/${pack}.chr?shipped=1`)
+    await e.avatar.setNpc(91002, '/characters/style-c.chr?shipped=1')
   }, pack)
   for (const L of LIGHTS) {
     await page.evaluate((L) => {
@@ -134,7 +135,7 @@ try {
       return {
         skinnedChest: proj([a.at[0], a.at[1] + 13, a.at[2]]),
         skinnedLegs: proj([a.at[0], a.at[1] + 5, a.at[2]]),
-        voxelChest: proj([b.at[0], b.at[1] + 13, b.at[2]]),
+        donorChest: proj([b.at[0], b.at[1] + 13, b.at[2]]),
         wall: proj([mid[0], mid[1] + 13, mid[2]]),
         ground: proj(mid),
         drawn: s.drawnInstances,
@@ -146,7 +147,7 @@ try {
       }
     })
     const img = decodePng(png)
-    const luma = Object.fromEntries(['skinnedChest', 'skinnedLegs', 'voxelChest', 'wall', 'ground'].map((k) => [k, +boxLuma(img, spots[k]).toFixed(4)]))
+    const luma = Object.fromEntries(['skinnedChest', 'skinnedLegs', 'donorChest', 'wall', 'ground'].map((k) => [k, +boxLuma(img, spots[k]).toFixed(4)]))
     results.push({ light: L.name, ...spots, luma })
     console.log(`  ${L.name}: skinned ${spots.drawn} (${spots.giProbed} GI-lit, world GI ${spots.giActive ? 'on' : 'off'}), dynamic shadows ${spots.dynActive ? 'on' : 'off'}, preset ${spots.preset}, luminance ${JSON.stringify(luma)}`)
     // A probe pass that failed to build leaves the bodies on the old ambient with only `lastError` to say so.

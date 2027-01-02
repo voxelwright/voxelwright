@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { createAnimInstance, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { drawCanopy, figure } from '../../engine/page/people.ts'
+import { drawCanopy } from '../../engine/page/people.ts'
 import { roster, donors } from './motion/cast.mjs'
 
 const DT = 1 / 60, EACH = 24, anchor = [64, 0, 128]
@@ -51,11 +51,11 @@ for (const asset of roster.map((a) => borrowClips(a, donors))) {
 assert.ok(leap < 2.2, `a hand moves ${leap.toFixed(2)} cells in one frame`)
 console.log(`  ok  ${roster.length} rigs hang by both hands, ${(worst * 10).toFixed(1)} cm off the risers at the most (fastest hand ${leap.toFixed(2)} cells a frame)`)
 
-// The canopy alone: what the voxel figure has under one, less the figure itself and its harness of four.
+// The canopy alone: 12 lines + 7 courses + 42 seam ribs = 61 boxes, none of a body.
 {
   const out = new Float32Array(EACH * 400), p = { seed: 7, at: [80, 300, 140], yaw: 0.6, walking: 0, running: 0, stride: 0, time: 1 }
-  const bare = figure(p, out, 0, anchor) / EACH, hung = figure({ ...p, canopy: 1 }, out, 0, anchor) / EACH, alone = drawCanopy({ ...p, canopy: 1 }, out, 0, anchor) / EACH
-  assert.equal(alone, hung - bare - 4)
+  const alone = drawCanopy({ ...p, canopy: 1 }, out, 0, anchor) / EACH
+  assert.equal(alone, 61)
   // Nothing of it is on the body: only the lines come down to the hands.
   for (let b = 0; b < alone; b++) assert.ok(out[b * EACH + 1] + anchor[1] - p.at[1] > 24, `box ${b} hangs on the body`)
   assert.equal(drawCanopy(p, out, 0, anchor), 0, 'no canopy, nothing drawn')

@@ -5,12 +5,24 @@
 import type { CharacterClipOverride } from './character-anim.ts'
 import type { CharacterModelInfo, CharacterRenderer, CharacterRendererStats } from './characters.ts'
 import { mySkin, onSkin } from '../../engine/page/player-look.ts'
-import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
+import { FALLBACK_RESIDENT_ROSTER, SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../../engine/page/sf-resident-roster.ts'
 
 import type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry } from '../../engine/page/avatar-api.ts'
 export type { AvatarController, AvatarControllerDeps, CharacterCatalog, CharacterCatalogEntry, JustAddZExportEntry }
-/** How long (ms) the player's voxel figure stays hidden while their default character loads, before it is shown anyway. */
-const HIDE_OWN_WHILE_LOADING_MS = 12_000
+/** Maximum time (ms) character loading waits on `afterNearPaint` before starting anyway so a stalled scene/maker recovery behind the loader never leaves player & NPCs unskinned (#3252). */
+const AFTER_NEAR_PAINT_FALLBACK_MS = 10_000
+
+/** Per-attempt timeout (ms), fast retry backoff delays (ms), and recovery cooldown (ms) for character/manifest retries (#3252). */
+const MANIFEST_FETCH_TIMEOUT_MS = 15_000
+const MANIFEST_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const
+const RETRY_COOLDOWN_MS = 30_000
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((done) => {
+    const t = setTimeout(done, ms) as unknown as { unref?: () => void }
+    t.unref?.()
+  })
+}
 
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
@@ -62,13 +74,122 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   // What the body it wears can climb by (#2498): more as the clips it is lent arrive.
   me.takes = () => renderer?.playerTakes() ?? NO_TAKES
   me.treads = () => renderer?.playerTreads() ?? NaN
+  type DesiredPlayer =
+    | { readonly kind: 'default'; readonly slug: string }
+    | { readonly kind: 'explicit'; readonly nameOrUrl: string; readonly opts?: { force?: boolean } }
+
   let rendererPromise: Promise<CharacterRenderer> | null = null
   let savedPlayerAvatar: { nameOrUrl: string; opts?: { force?: boolean } } | null = null
+  let desiredPlayer: DesiredPlayer | null = null
   let savedNpcDefault: string | null = null
   const savedNpcOverrides = new Map<number, string>()
   let savedRoster: { residents: readonly string[]; specialists: Parameters<CharacterRenderer['setResidentRoster']>[1] } | null = null
   let rebindGen = 0
+  let retryGen = 0
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryInFlight = -1
   let useDefault = true
+  const isDetached = (): boolean => renderer !== null && folk.characters !== renderer
+  const isCurrentRenderer = (r: CharacterRenderer): boolean => renderer === r
+  const hasEquippedPlayer = (): boolean => Boolean(renderer?.stats().playerAvatar)
+  const isEquippedAs = (nameOrUrl: string): boolean => hasEquippedPlayer() && savedPlayerAvatar?.nameOrUrl === nameOrUrl
+  const isDesiredEquipped = (): boolean => {
+    if (!desiredPlayer || !hasEquippedPlayer()) return false
+    if (desiredPlayer.kind === 'default') return true
+    return savedPlayerAvatar?.nameOrUrl === desiredPlayer.nameOrUrl
+  }
+
+  const stopPlayerRetry = (): void => {
+    retryGen++
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  }
+
+  const cachedEquipTarget = (nameOrUrl: string, loadedId: string): string =>
+    /^[a-z0-9._-]{1,80}$/i.test(loadedId) && !loadedId.includes('..')
+      ? loadedId
+      : nameOrUrl.split('?')[0]
+
+  const equipOnRenderer = async (
+    r: CharacterRenderer,
+    nameOrUrl: string,
+    opts?: { force?: boolean },
+    expectedGen?: number,
+    loadedId?: string,
+  ): Promise<CharacterModelInfo> => {
+    const target = loadedId ? cachedEquipTarget(nameOrUrl, loadedId) : nameOrUrl
+    const info = await r.setPlayerAvatar(target, loadedId ? undefined : opts)
+    if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
+    if (!isCurrentRenderer(r) || isDetached() || (expectedGen !== undefined && expectedGen !== retryGen)) {
+      throw new Error(`character equip "${nameOrUrl}" superseded`)
+    }
+    savedPlayerAvatar = { nameOrUrl, opts }
+    me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
+    resetTaa()
+    return info
+  }
+
+  const runPlayerRetry = async (gen: number): Promise<void> => {
+    if (gen !== retryGen || isDetached() || !desiredPlayer || isDesiredEquipped() || retryInFlight === gen) return
+    retryInFlight = gen
+    const target = desiredPlayer
+    let lastErr: unknown = null
+    try {
+      if (target.kind === 'default') {
+        const slug = target.slug
+        const backup = slug === SF_PLAYER_SKIN ? 'style-c' : SF_PLAYER_SKIN
+        for (const body of [slug, backup]) {
+          if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
+          try {
+            const r = await ensureRenderer()
+            if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+            const loaded = await r.load(body)
+            if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+            await equipOnRenderer(r, body, undefined, gen, loaded.id)
+            if (gen === retryGen) stopPlayerRetry()
+            return
+          } catch (e: unknown) {
+            lastErr = e
+            if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
+          }
+        }
+        console.warn(`player character "${slug}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
+      } else {
+        try {
+          const r = await ensureRenderer()
+          if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+          const loaded = await r.load(target.nameOrUrl, target.opts)
+          if (gen !== retryGen || isDetached() || isDesiredEquipped() || r !== renderer) return
+          await equipOnRenderer(r, target.nameOrUrl, target.opts, gen, loaded.id)
+          if (gen === retryGen) stopPlayerRetry()
+          return
+        } catch (e: unknown) {
+          lastErr = e
+          if (gen !== retryGen || isDetached() || isDesiredEquipped()) return
+          console.warn(`player character "${target.nameOrUrl}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
+        }
+      }
+    } finally {
+      if (retryInFlight === gen) retryInFlight = -1
+      if (gen === retryGen && !isDetached() && desiredPlayer && !isDesiredEquipped()) {
+        schedulePlayerRetry()
+      }
+    }
+  }
+
+  const schedulePlayerRetry = (): void => {
+    if (isDetached() || !desiredPlayer || isDesiredEquipped()) return
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    const gen = retryGen
+    const timer = setTimeout(() => {
+      if (retryTimer === timer) retryTimer = null
+      void runPlayerRetry(gen)
+    }, RETRY_COOLDOWN_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    retryTimer = timer
+  }
 
   const ensureRenderer = async (): Promise<CharacterRenderer> => {
     if (renderer) return renderer
@@ -85,9 +206,22 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
         }
         const initialLod = deps.getCharPbrLod?.()
         if (initialLod) r.setPbrLod(initialLod)
+        const origDestroy = r.destroy?.bind(r)
+        if (origDestroy) {
+          r.destroy = () => {
+            if (renderer === r) {
+              if (curFolk.characters === r) curFolk.characters = null
+              stopPlayerRetry()
+            }
+            origDestroy()
+          }
+        }
         renderer = r
         curFolk.characters = r
         return r
+      }).catch((error: unknown) => {
+        if (gen === rebindGen) rendererPromise = null
+        throw error
       })
     }
     return rendererPromise
@@ -98,35 +232,54 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const wearPicked = async () => {
     if (changing) return
     changing = true
-    for (let slug = mySkin(); savedPlayerAvatar?.nameOrUrl !== slug; slug = mySkin()) {
-      const was = savedPlayerAvatar
-      try { await ctrl.use(slug) } catch (e: unknown) {
-        // What was worn stays on where this one did not come; so does whatever else was put on meanwhile.
-        if (savedPlayerAvatar?.nameOrUrl === slug) savedPlayerAvatar = was
-        else if (slug === mySkin()) break
-        if (slug !== mySkin()) continue
-        console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
-        hud.notice('That character did not load. Try again.', 4000)
-        break
+    try {
+      for (let slug = mySkin(); ; slug = mySkin()) {
+        if (isDetached()) return
+        if (isEquippedAs(slug)) {
+          if (desiredPlayer?.kind !== 'explicit' || desiredPlayer.nameOrUrl !== slug) {
+            desiredPlayer = { kind: 'explicit', nameOrUrl: slug }
+            useDefault = false
+            stopPlayerRetry()
+          }
+          break
+        }
+        try { await ctrl.use(slug) } catch (e: unknown) {
+          if (slug !== mySkin()) continue
+          console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
+          hud.notice('That character did not load. Try again.', 4000)
+          break
+        }
       }
+    } finally {
+      changing = false
     }
-    changing = false
   }
 
   const ctrl: AvatarController = {
     async use(nameOrUrl, opts) {
-      savedPlayerAvatar = { nameOrUrl, opts }
+      desiredPlayer = { kind: 'explicit', nameOrUrl, opts }
       useDefault = false
-      const r = await ensureRenderer()
-      const info = await r.setPlayerAvatar(nameOrUrl, opts)
-      if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
-      me.voice = MEN.has(slugFromName(nameOrUrl.split('/').at(-1)!)) ? 'man' : null
-      resetTaa()
-      return info
+      stopPlayerRetry()
+      const myGen = retryGen
+      try {
+        const r = await ensureRenderer()
+        if (myGen !== retryGen || isDetached() || r !== renderer) throw new Error(`character equip "${nameOrUrl}" superseded`)
+        const loaded = await r.load(nameOrUrl, opts)
+        if (myGen !== retryGen || isDetached() || r !== renderer) throw new Error(`character equip "${nameOrUrl}" superseded`)
+        return await equipOnRenderer(r, nameOrUrl, opts, myGen, loaded.id)
+      } catch (e) {
+        // Keep any currently worn animated body visible while retrying the desired body on cooldown (#3252).
+        if (myGen === retryGen && !isDetached()) {
+          schedulePlayerRetry()
+        }
+        throw e
+      }
     },
     clear() {
       savedPlayerAvatar = null
+      desiredPlayer = null
       useDefault = false
+      stopPlayerRetry()
       if (!renderer) return
       void renderer.setPlayerAvatar(null)
       renderer.setClipOverride(null)
@@ -177,6 +330,8 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const info = await r.loadBuffer(slug, buf, file.name)
       if (equip) {
         useDefault = false
+        desiredPlayer = null
+        stopPlayerRetry()
         await r.setPlayerAvatar(info.id)
       }
       resetTaa()
@@ -265,6 +420,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const info = await r.load(freshUrl, { force: true })
       if (opts.equip !== false) {
         useDefault = false
+        savedPlayerAvatar = { nameOrUrl: freshUrl, opts: { force: true } }
+        desiredPlayer = { kind: 'explicit', nameOrUrl: freshUrl, opts: { force: true } }
+        stopPlayerRetry()
         await r.setPlayerAvatar(info.id)
       }
       resetTaa()
@@ -277,30 +435,87 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     unload(id) {
       if (!id || renderer?.stats().playerAvatar === id) {
         savedPlayerAvatar = null
+        desiredPlayer = null
+        stopPlayerRetry()
       }
       renderer?.unload(id)
       resetTaa()
     },
     async rebindGpu(next) {
-      rebindGen++
-      try { renderer?.destroy?.() } catch { /* old device already lost */ }
+      const gen = ++rebindGen
+      stopPlayerRetry()
+      const myRetryGen = retryGen
+      const prevRenderer = renderer
       renderer = null
       rendererPromise = null
+      try { prevRenderer?.destroy?.() } catch { /* old device already lost */ }
       device = next.device
       march = next.march
       folk = next.folk
-      if (!savedPlayerAvatar && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) return
-      const r = await ensureRenderer()
-      if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
-      if (savedNpcDefault) await r.setNpcDefaultAvatar(savedNpcDefault).catch(() => {})
-      for (const [seed, nameOrUrl] of savedNpcOverrides) {
-        try {
-          const info = await r.load(nameOrUrl)
-          r.setNpcAvatar(seed, info.id)
-        } catch { /* ignore individual NPC reload failure */ }
+      const desiredTarget = desiredPlayer
+        ? (desiredPlayer.kind === 'default'
+            ? { nameOrUrl: desiredPlayer.slug }
+            : { nameOrUrl: desiredPlayer.nameOrUrl, opts: desiredPlayer.opts })
+        : null
+      const playerCandidates: Array<{ nameOrUrl: string; opts?: { force?: boolean }; isDesired: boolean }> = []
+      const pushCandidate = (nameOrUrl: string, opts: { force?: boolean } | undefined, isDesired: boolean): void => {
+        if (playerCandidates.some((c) => c.nameOrUrl === nameOrUrl)) return
+        playerCandidates.push({ nameOrUrl, opts, isDesired })
       }
       if (savedPlayerAvatar) {
-        const info = await r.setPlayerAvatar(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts).catch(() => null)
+        const savedIsDesired = !desiredTarget || desiredTarget.nameOrUrl === savedPlayerAvatar.nameOrUrl
+        pushCandidate(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts, savedIsDesired)
+      }
+      if (desiredTarget) pushCandidate(desiredTarget.nameOrUrl, desiredTarget.opts, true)
+      if (desiredTarget || savedPlayerAvatar) {
+        const defaultBackup = desiredPlayer?.kind === 'default' && desiredPlayer.slug === SF_PLAYER_SKIN
+          ? 'style-c'
+          : SF_PLAYER_SKIN
+        pushCandidate(defaultBackup, undefined, desiredPlayer?.kind === 'default')
+        if (defaultBackup !== 'style-c') pushCandidate('style-c', undefined, desiredPlayer?.kind === 'default')
+      }
+      if (playerCandidates.length === 0 && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) {
+        return
+      }
+      const r = await ensureRenderer()
+      if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+      // Restore resident roster immediately before any async player await so NPCs are never dropped (#3252).
+      if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
+      // Re-attach the previously worn animated player body first so the first restored frame stays visible even if a new body pick is hanging (#3252).
+      if (playerCandidates.length > 0 && myRetryGen === retryGen && !isDetached()) {
+        for (const candidate of playerCandidates) {
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+          if (myRetryGen !== retryGen) break
+          const info = await r.load(candidate.nameOrUrl, candidate.opts)
+            .then((loaded) => (gen !== rebindGen || myRetryGen !== retryGen || !isCurrentRenderer(r) || isDetached())
+              ? null
+              : equipOnRenderer(r, candidate.nameOrUrl, candidate.opts, myRetryGen, loaded.id))
+            .catch(() => null)
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+          if (myRetryGen !== retryGen) break
+          if (info) {
+            if (candidate.isDesired || isDesiredEquipped()) stopPlayerRetry()
+            else schedulePlayerRetry()
+            break
+          }
+        }
+        if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+        if (myRetryGen === retryGen && !hasEquippedPlayer()) {
+          if (!desiredPlayer && savedPlayerAvatar) {
+            desiredPlayer = { kind: 'explicit', nameOrUrl: savedPlayerAvatar.nameOrUrl, opts: savedPlayerAvatar.opts }
+          }
+          schedulePlayerRetry()
+        }
+      }
+      if (savedNpcDefault) await r.setNpcDefaultAvatar(savedNpcDefault).catch(() => {})
+      if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+      for (const [seed, nameOrUrl] of savedNpcOverrides) {
+        if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+        try {
+          const info = await r.load(nameOrUrl)
+          if (gen !== rebindGen || !isCurrentRenderer(r) || isDetached()) return
+          r.setNpcAvatar(seed, info.id)
+        } catch { /* ignore individual NPC reload failure */ }
       }
       resetTaa()
     },
@@ -308,44 +523,125 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   // Query string auto-equip: `?avatar=<slug>` and optional `?npcAvatar=<slug>` (local slugs only!)
   const initialAvatar = safeQuerySlug(query, 'avatar')
-  const avatarOff = ['0', 'false'].includes(query.get('avatar')?.trim() ?? '')
+  const wantsDefaultPlayer = Boolean(!initialAvatar && deps.defaultPlayerAvatar)
+  const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
+  const residentSkins = query.get('residentSkins')
+  const wantsResidents = Boolean(deps.sfResidents && (residentSkins === '1' || (deps.defaultResidentSkins && residentSkins !== '0')))
+  const readyToLoad: Promise<void> = (wantsDefaultPlayer || wantsResidents)
+    ? new Promise<void>((resolve) => {
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(finish, AFTER_NEAR_PAINT_FALLBACK_MS)
+        ;(timer as unknown as { unref?: () => void }).unref?.()
+        void deps.afterNearPaint.then(finish, finish)
+      })
+    : deps.afterNearPaint
+
   if (initialAvatar) {
     void ctrl.use(initialAvatar).catch((e: unknown) => {
       console.warn(`avatar "${initialAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
-  } else if (deps.defaultPlayerAvatar && !avatarOff) {
-    onSkin(() => void wearPicked())
-    // The player's own character (#1059): their voxel figure is hidden while it loads, so it never shows and swaps.
-    const slug = deps.defaultPlayerAvatar
-    folk.hideOwn = true
-    const shown = setTimeout(() => { folk.hideOwn = false }, HIDE_OWN_WHILE_LOADING_MS)
-    void deps.afterNearPaint.then(async () => {
+  } else if (wantsDefaultPlayer) {
+    const slug = deps.defaultPlayerAvatar!
+    desiredPlayer = { kind: 'default', slug }
+    const stopOnSkin = onSkin(() => {
+      if (isDetached()) { stopOnSkin(); return }
+      void wearPicked()
+    })
+    void readyToLoad.then(async () => {
       // A resumed ID can arrive before the first paint or during the default
       // skin download. Warm the model without equipping it over that choice.
-      if (!useDefault) return
-      const r = await ensureRenderer()
-      await r.load(slug)
-      if (useDefault) await ctrl.use(slug)
+      // A failed first fetch used to leave the voxel figure on even when the
+      // crowd subsequently loaded the same pack as a clip donor (#3252).
+      // Retry once, then try a shipped backup rig; if a short outage fails all
+      // attempts, keep retrying on a bounded cooldown until loaded, cleared, or detached.
+      const myGen = retryGen
+      const backup = slug === SF_PLAYER_SKIN ? 'style-c' : SF_PLAYER_SKIN
+      const bodies = [slug, slug, backup] as const
+      let lastErr: unknown = null
+      for (const [attempt, body] of bodies.entries()) {
+        if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
+        if (attempt === 1) await sleep(1_000)
+        if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
+        try {
+          const r = await ensureRenderer()
+          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer() || r !== renderer) return
+          const loaded = await r.load(body)
+          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer() || r !== renderer) return
+          await equipOnRenderer(r, body, undefined, myGen, loaded.id)
+          if (myGen === retryGen) stopPlayerRetry()
+          return
+        } catch (e: unknown) {
+          lastErr = e
+          if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
+          if (body !== backup) {
+            console.warn(`player character "${body}" load attempt ${attempt + 1} failed:`, e instanceof Error ? e.message : String(e))
+          }
+        }
+      }
+      if (myGen !== retryGen || !useDefault || isDetached() || hasEquippedPlayer()) return
+      console.warn(`player character "${slug}" failed to load; retrying in ${RETRY_COOLDOWN_MS / 1000}s:`, lastErr instanceof Error ? lastErr.message : String(lastErr))
+      schedulePlayerRetry()
     }).catch((e: unknown) => {
       console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
-    }).finally(() => { clearTimeout(shown); folk.hideOwn = false })
+    })
   }
-  const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
   if (initialNpcAvatar) {
     void ctrl.setNpcDefault(initialNpcAvatar).catch((e: unknown) => {
       console.warn(`npcAvatar "${initialNpcAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
   }
-  const residentSkins = query.get('residentSkins')
-  if (deps.sfResidents && (residentSkins === '1' || (deps.defaultResidentSkins && residentSkins !== '0'))) {
-    void deps.afterNearPaint.then(async () => {
-      const response = await fetch('/characters/manifest.json')
-      if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
-      const { residents, specialists } = sfPackedRoster(await response.json())
-      const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
-      if (enabledResidents.length > 0 || specialists.length > 0) {
-        savedRoster = { residents: enabledResidents, specialists }
-        ;(await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
+  if (wantsResidents) {
+    void readyToLoad.then(async () => {
+      const tryFetchManifest = async (): Promise<boolean> => {
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS)
+          : undefined
+        const response = await fetch('/characters/manifest.json', signal ? { signal } : undefined)
+        if (!response.ok) throw new Error(`character manifest fetch failed (${response.status})`)
+        const { residents, specialists } = sfPackedRoster(await response.json())
+        const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
+        if (enabledResidents.length > 0 || specialists.length > 0) {
+          // If specialists are present but the resident list is incomplete, keep ordinary NPCs skinned via shipped fallback packs (#3252).
+          const rosterResidents = enabledResidents.length > 0 ? enabledResidents : FALLBACK_RESIDENT_ROSTER
+          if (isDetached()) return true
+          savedRoster = { residents: rosterResidents, specialists }
+          ;(await ensureRenderer()).setResidentRoster(rosterResidents, specialists)
+          return true
+        }
+        return false
+      }
+
+      let lastErr: unknown = null
+      for (const delayMs of MANIFEST_RETRY_DELAYS_MS) {
+        if (delayMs > 0) await sleep(delayMs)
+        if (isDetached()) return
+        try {
+          if (await tryFetchManifest()) return
+          lastErr = new Error('character manifest returned no usable SF resident skins')
+        } catch (e: unknown) {
+          lastErr = e
+        }
+      }
+      if (isDetached()) return
+      console.warn('SF resident skins manifest failed; falling back to shipped rigged packs:', lastErr instanceof Error ? lastErr.message : String(lastErr))
+      savedRoster = { residents: FALLBACK_RESIDENT_ROSTER, specialists: [] }
+      ;(await ensureRenderer()).setResidentRoster(FALLBACK_RESIDENT_ROSTER, [])
+
+      // Retry the full manifest on cooldown so the full resident roster loads once the network recovers (#3252).
+      while (!isDetached()) {
+        await sleep(RETRY_COOLDOWN_MS)
+        if (isDetached()) return
+        try {
+          if (await tryFetchManifest()) return
+        } catch {
+          // Keep shipped fallback roster active until the next cooldown retry.
+        }
       }
     }).catch((e: unknown) => {
       console.warn('SF resident skins:', e instanceof Error ? e.message : String(e))
