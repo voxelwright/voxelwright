@@ -6,7 +6,7 @@ import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
 import type { MapPlace } from "../nav-data.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
-import { PIN_REACH, type DrawnTarget, type PickBox } from "./pick.ts"
+import { PIN_REACH, type PickBox } from "./pick.ts"
 import { clamp, drawMarkers, rayOnRoundedRect, wrapAngle } from "./helpers.ts"
 import { cornerSpot, drawAway, drawMyCar, drawPerson, mapName, markTurn, PASSIVE_MARK, placeNames, type Box, type Keep, type Named } from "./people.ts"
 import type { MapShared } from "./state.ts"
@@ -75,7 +75,7 @@ export function createMapOverlays(s: MapShared) {
       used.push([x - MARK_R, y - MARK_R, x + MARK_R, y + MARK_R], [box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2])
     })
   }
-  const drawFullMarks = (ctx: CanvasRenderingContext2D, cam: MapCamera, put: DrawnTarget[]) => {
+  const drawFullMarks = (ctx: CanvasRenderingContext2D, cam: MapCamera) => {
     if (!s.fullMarks.length) return
     const people = s.opts.people?.() ?? [], car = s.opts.myCar?.() ?? null
     ctx.save()
@@ -106,7 +106,7 @@ export function createMapOverlays(s: MapShared) {
       ctx.fillText(name, x0 + 7, (y0 + y1) / 2 + 0.5)
     }
     ctx.restore()
-    for (const mark of s.fullMarks) put.push({ target: { kind: 'mark', mark }, pin: { x: mark.x, y: mark.y, r: MARK_R, reach: PIN_REACH }, name: mark.box })
+    for (const mark of s.fullMarks) s.drawn.push({ target: { kind: 'mark', mark }, pin: { x: mark.x, y: mark.y, r: MARK_R, reach: PIN_REACH }, name: mark.box })
   }
 
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
@@ -398,8 +398,7 @@ export function createMapOverlays(s: MapShared) {
     const ctx = s.wmCtx
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, cssW, cssH)
-    const put = s.drawn ??= []
-    put.length = 0
+    s.drawn.length = 0
 
     // Simple screen-space bounding-box occupancy list to keep labels 100% crisp and collision-free.
     // Pre-seed with floating UI chrome cards AND the active destination/entry pin tag so labels never collide with them!
@@ -688,7 +687,7 @@ export function createMapOverlays(s: MapShared) {
         ctx.fillStyle = BAYOS_MAP_TOKENS.ink
         ctx.fillText(p.name, lx + 1, ly + 0.5)
       }
-      put.push({ target: { kind: 'place', place: p }, pin, name })
+      s.drawn.push({ target: { kind: 'place', place: p }, pin, name })
     }
     ctx.restore()
 
@@ -735,7 +734,7 @@ export function createMapOverlays(s: MapShared) {
                 : '#1c1c21'
         const glyphInk = isParkPin && !isSel ? '#121215' : '#ffffff'
 
-        put.push({ target: { kind: 'result', cluster: cl }, pin: { x: cl.x, y: cl.y, r: cl.kind === 'cluster' ? 14.5 : isSel ? 15 : 12.5, reach: PIN_REACH }, name: show ? box : null })
+        s.drawn.push({ target: { kind: 'result', cluster: cl }, pin: { x: cl.x, y: cl.y, r: cl.kind === 'cluster' ? 14.5 : isSel ? 15 : 12.5, reach: PIN_REACH }, name: show ? box : null })
         if (isHov || isSel) {
           ctx.beginPath()
           ctx.arc(cl.x, cl.y, r + 5, 0, Math.PI * 2)
@@ -794,7 +793,7 @@ export function createMapOverlays(s: MapShared) {
     }
 
     const marked = s.entrySession ? null : s.opts.markers?.()
-    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true, put)
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true, s.drawn)
 
     // 4. Golden Gate Vermilion (#FF5533) player heading arrow with soft Vermilion halo (#1340)
     if (!s.entrySession) {
@@ -838,7 +837,7 @@ export function createMapOverlays(s: MapShared) {
     }
 
     // 4b. The other players and the player's own car, with their names (#2447).
-    drawFullMarks(ctx, cam, put)
+    drawFullMarks(ctx, cam)
 
     // 5. Active Golden Gate Vermilion (#FF5533) GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
     const pinTarget = s.entrySession ? s.entryTarget : (s.destination && s.route && !s.destMeta?.friend ? s.destination : null)
@@ -894,7 +893,7 @@ export function createMapOverlays(s: MapShared) {
         ctx.fillText(tag, 0, -44.2)
         ctx.restore()
         const top = dy + bounce - 56
-        put.push({
+        s.drawn.push({
           target: chosenPlace ? { kind: 'place', place: chosenPlace } : { kind: 'chosen' },
           pin: chosenPlace || s.entrySession ? null : { x: dx, y: dy, r: 0, reach: 18 },
           name: [dx - tw * 0.5, top, dx + tw * 0.5, top + 23],
@@ -930,7 +929,7 @@ export function createMapOverlays(s: MapShared) {
     // 6. Clickable North Compass Rose when map is rotated away from North
     if (Math.abs(wrapAngle(cam.yaw)) > 0.03) {
       const cx = cssW - 36, cy = 84, r = 17
-      put.push({ target: { kind: 'north' }, pin: { x: cx, y: cy, r: r + 6, reach: 0 }, name: null })
+      s.drawn.push({ target: { kind: 'north' }, pin: { x: cx, y: cy, r: r + 6, reach: 0 }, name: null })
       ctx.save()
       ctx.translate(cx, cy)
       ctx.beginPath()

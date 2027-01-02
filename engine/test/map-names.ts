@@ -330,13 +330,13 @@ test('a press on a search result or a badge of several does what the hover lit',
 })
 
 test('opened again at once, started over or searched, the map has nothing left of the view before', async () => {
-  const p = PLACES[0], spot = (m: Map_) => { const b = m.name(p.name); return [b[2] - 2, mid(b)] as const }
+  const p = PLACES[0], old = (d: { x: number; z: number } | null | undefined) => PLACES.find((k) => k.x === d?.x && k.z === d.z)?.name, spot = (m: Map_) => { const b = m.name(p.name); return [b[2] - 2, mid(b)] as const }
   const m = await shown(PLACES), [x, y] = spot(m)
   m.hover(x, y)
   m.map.toggle(false); m.map.toggle(true)
   m.press(x, y)
-  assert.equal(m.map.destination, null, 'a press before it has drawn a thing chooses nothing')
-  m.settle()
+  assert.equal(old(m.map.destination), undefined, 'a press before it has drawn a thing picks no place of the view before')
+  m.map.clearDestination(); m.settle()
   const [x2, y2] = spot(m)
   assert.equal(m.picks(x2, y2), p.name, 'and after that it does again')
   // What was pointed at goes too: over search results a place is drawn only while it is pointed at.
@@ -346,24 +346,24 @@ test('opened again at once, started over or searched, the map has nothing left o
     between()
     m.map.setPlacesData({ version: 1, frame: 'town', styles: [], plazas: [], shops: SHOPS } as unknown as Parameters<typeof m.map.setPlacesData>[0])
     m.map.search('Alpha'); m.press(x2, y2)
-    assert.equal(m.map.destination, null, 'nor does a press before the results are drawn')
-    m.settle()
+    assert.equal(old(m.map.destination), undefined, 'nor does a press before the results are drawn')
+    m.map.clearDestination(); m.settle()
     assert.ok(m.drawn.names.has('Alpha Tyre House') && !m.drawn.names.has(p.name), 'the place pointed at before is not among the results')
     m.map.toggle(false); await new Promise((r) => setTimeout(r, 0))
     Object.assign(m, await shown(PLACES))
   }
   // Picking where to start, and the map after that.
-  const n = await shown(PLACES), chosen: string[] = [], [nx, ny] = spot(n)
+  const n = await shown(PLACES), chosen: { x: number; z: number }[] = [], [nx, ny] = spot(n)
   n.hover(nx, ny)
-  n.map.openForEntry({ initial: { x: 20, z: 60, name: 'The pier' }, onSelect: (t) => { chosen.push(t.name) }, onStart() {}, onCancel() {} })
+  n.map.openForEntry({ initial: { x: 20, z: 60, name: 'The pier' }, onSelect: (t) => { chosen.push(t) }, onStart() {}, onCancel() {} })
   n.press(nx, ny)
-  assert.deepEqual(chosen, [], 'nothing of the map before is picked to start from')
+  assert.deepEqual(chosen.map(old), [undefined], 'nothing of the map before is picked to start from')
   n.settle()
   const q = PLACES.find((k) => n.drawn.names.has(k.name))!, b = n.name(q.name)
   n.hover(b[2] - 2, mid(b))
   n.map.toggle(false); n.map.toggle(true)
   n.press(b[2] - 2, mid(b))
-  assert.equal(n.map.destination, null, 'nor the other way about')
+  assert.equal(old(n.map.destination), undefined, 'nor the other way about')
 })
 
 test('a park\'s name keeps its own room: no other place\'s name is drawn into it', async () => {

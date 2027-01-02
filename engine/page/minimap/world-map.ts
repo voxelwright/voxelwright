@@ -464,7 +464,7 @@ export function createWorldMap(s: MapShared) {
   }
 
   const forgetPointed = () => {
-    s.drawn = null
+    s.drawn.length = 0
     s.hoveredPlace = null
     s.hoveredCluster = null
     s.hoveredSearchPoiId = null
@@ -856,7 +856,7 @@ export function createWorldMap(s: MapShared) {
   }
 
   const handleMapClick = (clientX: number, clientY: number, finger: boolean) => {
-    if (!s.map || !s.drawn) return
+    if (!s.map) return
     const r = s.wmStage.getBoundingClientRect()
     const px = clientX - r.left, py = clientY - r.top
     const hit = targetAt(s.drawn, px, py, finger)
@@ -966,7 +966,7 @@ export function createWorldMap(s: MapShared) {
     }
 
     // Hover feedback (throttled to ~20 Hz): what a click there would pick (pick.ts) is lit up and named in the hover pill.
-    if (e.pointerType === 'mouse' && s.map && s.drawn && performance.now() - s.lastHoverAt > 45) {
+    if (e.pointerType === 'mouse' && s.map && performance.now() - s.lastHoverAt > 45) {
       s.lastHoverAt = performance.now()
       const r = s.wmStage.getBoundingClientRect()
       const px = e.clientX - r.left, py = e.clientY - r.top

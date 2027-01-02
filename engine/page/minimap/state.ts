@@ -164,8 +164,8 @@ export interface MapShared {
   hoveredPlace: MapPlace | null
   hoveredText: string
   lastHoverAt: number
-  /** What the full map drew in its last frame that can be picked, in the order drawn (pick.ts, #3160). Null until it has drawn one since it was opened or its contents changed: nobody can have aimed at anything yet. */
-  drawn: DrawnTarget[] | null
+  /** What the full map drew in its last frame that can be picked, in the order drawn (pick.ts, #3160). Empty until it has drawn one since it was opened or shows other things. */
+  drawn: DrawnTarget[]
   /** The marks of the other players and of the player's own car, as each map last drew them (#2447). */
   cornerMarks: CornerMark[]
   fullMarks: FullMark[]

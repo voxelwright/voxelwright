@@ -329,7 +329,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     destination: null, waypoints: [], multiRoute: null, onWaypointsReorder: null,
     route: null, progress: null, lastRerouteAt: 0, pinDropAt: -10,
     wmCam, wmHeld, hoveredPlace: null, hoveredText: "", lastHoverAt: 0,
-    drawn: null, cornerMarks: [], fullMarks: [], friends: null, drag: null, pinch: null,
+    drawn: [], cornerMarks: [], fullMarks: [], friends: null, drag: null, pinch: null,
     carPlayDocked: false, glyphs,
     nearestHood,
     isMobileLayout: () => false,
