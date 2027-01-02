@@ -52,6 +52,7 @@ mod sleeping;
 mod adrift;
 mod breach;
 mod breakup;
+mod burnt;
 mod cleave;
 mod domino;
 mod drawn;
@@ -73,6 +74,7 @@ pub use domino::{
     DominoCrushIntent, domino_crush_threshold,
 };
 use breakup::*;
+pub(crate) use burnt::Undercut;
 use cleave::*;
 use settle::*;
 use vehicle::*;
@@ -2296,6 +2298,8 @@ struct Solved {
     over: i32,
     /// What only the box's own faces hold, next to what it lets go.
     hung: Vec<[i32; 3]>,
+    /// What stays against that (`support::edge`).
+    edge: Vec<[i32; 3]>,
     low: [i32; 3],
     size: [usize; 3],
     /// The box round every cell it found loose.
@@ -2310,6 +2314,8 @@ struct Found {
     loose: Vec<bool>,
     /// Where what only the box's own faces hold lies against what is loose.
     hung: Vec<[i32; 3]>,
+    /// What stays against that (`support::edge`).
+    edge: Vec<[i32; 3]>,
     part: Region,
     keys: Vec<[i32; 3]>,
     next: usize,
@@ -3107,6 +3113,7 @@ impl Bodies {
         if runs.is_empty() {
             return;
         }
+        self.laid(&runs);
         if is_sbv {
             self.rubble_stamp_pending.extend(runs.iter().copied());
         }
@@ -3790,6 +3797,7 @@ impl Bodies {
             + self.beams.warm()
             + self.far.len()
             + self.followed.len()
+            + usize::from(self.fire.undercut.waiting())
             + self.tall_far.len()
             // (What an edit cut a post of, or gave back, is seen to by the next step: `tend_the_fallen`, #1450.)
             + self.cut_boxes.len()

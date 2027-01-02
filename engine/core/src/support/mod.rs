@@ -30,7 +30,7 @@ pub use brick_graph::{
 
 /// Percentage of the shaft below which a cut can shear the remaining piers.
 pub(crate) const TOWER_SHEAR_PERCENT: u64 = 35;
-pub(crate) use far::{hung, loose_over, release_far_waves_with_kind};
+pub(crate) use far::{edge, hung, loose_over, release_far_waves_with_kind};
 pub use far::{BLOCK, far_box, far_loose, release_far, release_far_waves, tall_far_loose};
 pub use grid::BitGrid;
 pub(crate) use job::revalidate_loose;

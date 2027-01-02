@@ -232,10 +232,12 @@ mod tests {
     fn a_box_at_the_edge_of_the_numbers_is_told_too() {
         let mut b = Bodies::new();
         for v in [i32::MAX - 1, i32::MIN] {
-            let mut out = Vec::new();
-            let (lo, hi) = ([v, 2000, 5000], [v + 1, 2001, 5001]);
-            b.skin_in(&[Run { x0: v, x1: v + 1, y: 2000, z: 5000, kind: 0 }], lo.map(|v: i32| v.saturating_sub(1)), hi.map(|v: i32| v.saturating_add(1)), &mut out);
-            assert!(out.iter().all(|r| r.x0 < r.x1));
+            let edit = [Run { x0: v, x1: v + 1, y: v + 1, z: v + 1, kind: 0 }];
+            assert!(b.skin_of(&edit).is_empty());
+            // (What empties nothing of the box asked about has no sector built: the last of them has no end that is a number.)
+            let (lo, hi, mut out) = ([v; 3], [v + 1; 3], Vec::new());
+            b.skin_in(&[Run { x0: 0, x1: 1, y: 0, z: 0, kind: 0 }], lo.map(|v| v.saturating_sub(1)), hi.map(|v| v.saturating_add(1)), &mut out);
+            assert!(out.is_empty());
         }
     }
 }

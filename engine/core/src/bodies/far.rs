@@ -472,8 +472,9 @@ impl Bodies {
             // A display pass only repeats what was let go, which its own later boxes do too.
             // (Before `part` is made: what it is told with is not held beside that.)
             let hung = if job.display_only { Vec::new() } else { support::hung(&blocks, &loose, HUNG_MOST) };
+            let edge = if job.display_only { Vec::new() } else { support::edge(&blocks, &loose, burnt::most(self.tier).laid / 4) };
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
-            let mut found = Found { blocks, loose, hung, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
+            let mut found = Found { blocks, loose, hung, edge, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
             found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
             if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, hi[1] < top, found.keys.len()) }
@@ -601,7 +602,8 @@ impl Bodies {
             waves.extend(support::loose_over(&found.blocks, &found.loose, next_y));
         }
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
-        let (low, size, asked_at, hung) = (found.part.low, found.part.size, found.asked_at, std::mem::take(&mut found.hung));
+        let (low, size, asked_at) = (found.part.low, found.part.size, found.asked_at);
+        let (hung, edge) = (std::mem::take(&mut found.hung), std::mem::take(&mut found.edge));
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
         let mut pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
@@ -623,7 +625,7 @@ impl Bodies {
             self.ask_far_again(k);
             return 0;
         }
-        self.far[k].solved = Some(Solved { pieces, dust, waves, over: if clamped_top { next_y } else { i32::MIN }, hung, low, size, reach, edits_gen_at: self.ground.edit_gen });
+        self.far[k].solved = Some(Solved { pieces, dust, waves, over: if clamped_top { next_y } else { i32::MIN }, hung, edge, low, size, reach, edits_gen_at: self.ground.edit_gen });
         self.prune_ground_mutations();
         // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
         // is pending for a display pass: it makes no bodies. Nor for one decided again after its first went stale.
@@ -687,6 +689,8 @@ impl Bodies {
             self.schedule_far_from(next_low, w, 32, display_only, true, solved.over);
         }
         if let_go {
+            self.fire.undercut.let_go();
+            self.look_later(solved.edge);
             for at in solved.hung {
                 self.trace_hold(at);
             }

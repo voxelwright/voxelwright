@@ -67,12 +67,17 @@ impl Followed {
 }
 
 impl Bodies {
-    /// Has what is at a cell followed, soon.
-    pub(super) fn trace_hold(&mut self, at: [i32; 3]) {
+    /// Has what is at a cell followed, soon. Answers whether there was room to.
+    pub(super) fn trace_hold(&mut self, at: [i32; 3]) -> bool {
         let from = at.map(|v| v.div_euclid(support::BLOCK as i32));
-        if self.followed.len() < WAITS && !self.followed.iter().any(|f| f.from == from && f.ask.is_none()) {
+        if self.followed.iter().any(|f| f.from == from && f.ask.is_none()) {
+            return true;
+        }
+        let room = self.followed.len() < WAITS;
+        if room {
             self.followed.push(Followed::new(from, self.ground.edit_gen, 0));
         }
+        room
     }
 
     /// A box known to be asked about something loose had to make room. What is left of it is asked about once there is room
@@ -87,6 +92,11 @@ impl Bodies {
                 from, sectors: Map::default(), next: Vec::new(), lowest: from, box_: (from, from), edit_gen: self.ground.edit_gen, again: 0, ask: Some((at, from_y)),
             });
         }
+    }
+
+    /// Whether a phone holds the blocks of a support job or of a wide box, and so has no room for what is followed.
+    pub(super) fn blocks_held(&self) -> bool {
+        self.tier == Tier::Phone && (self.far_waits_for_support() || self.far.iter().any(|f| f.blocks.is_some() || f.found.is_some()))
     }
 
     /// Follows the first that waits through at most `most` dense sectors more. Answers whether it went through any.
@@ -104,7 +114,7 @@ impl Bodies {
             }
         }
         // A phone holds the blocks of one thing at a time: not these beside a support job's or a wide box's.
-        if self.tier == Tier::Phone && (self.far_waits_for_support() || self.far.iter().any(|f| f.blocks.is_some() || f.found.is_some())) {
+        if self.blocks_held() {
             return false;
         }
         let Some(k) = self.followed.iter().position(|f| f.ask.is_none()) else { return false };

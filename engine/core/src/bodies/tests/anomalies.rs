@@ -197,7 +197,7 @@ fn a_collapse_that_goes_on_is_told_as_the_box_that_let_go() {
     let mut b = Bodies::new();
     let low = [X.div_euclid(64) * 64, HIGH, Z.div_euclid(64) * 64];
     let mut far = Far::new(low, 0.0, false);
-    far.solved = Some(Solved { pieces: Vec::new(), dust: Vec::new(), waves: vec![[X, HIGH + 200, Z]], over: i32::MIN, hung: Vec::new(), low, size: [8; 3], reach: (low, low), edits_gen_at: b.ground.edit_gen });
+    far.solved = Some(Solved { pieces: Vec::new(), dust: Vec::new(), waves: vec![[X, HIGH + 200, Z]], over: i32::MIN, hung: Vec::new(), edge: Vec::new(), low, size: [8; 3], reach: (low, low), edits_gen_at: b.ground.edit_gen });
     b.far.push(far);
     b.far(1);
     assert_eq!(queued(), [(CAUSE_FAR_RELEASE, count_of(WIDE))]);

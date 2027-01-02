@@ -1068,7 +1068,7 @@ impl Bodies {
         });
     }
 
-    fn support_job_size(&self, size: [usize; 3]) -> [usize; 3] {
+    pub(super) fn support_job_size(&self, size: [usize; 3]) -> [usize; 3] {
         // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
         // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
         if self.tier == Tier::Phone {

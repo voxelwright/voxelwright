@@ -210,6 +210,8 @@ pub struct Fire {
     /// cannot sum into a fake city-wide support check (#2855).
     burnt_buckets: Map<[i32; 3], (usize, [i32; 3], [i32; 3])>,
     since: f32,
+    /// What may have nothing under it now that what it stood on burnt to nothing (`bodies/burnt.rs`).
+    pub(crate) undercut: crate::bodies::Undercut,
     /// Reused per-tick snapshot of `(cell, turns_left)` sorted by `Ground` sector key (#541).
     burn_cells: Vec<([i32; 3], u16)>,
     /// Reused per-tick deferred cross-sector spread candidates `(neighbor, dir_i, hash_mod_256)` (#541).
@@ -1145,6 +1147,9 @@ impl Bodies {
                         prev.x1 = c[0] + 1;
                     } else {
                         sector_gone.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: now });
+                    }
+                    if burnt_stuff == crate::kinds::ROOFING {
+                        self.fire.undercut.burnt(c, self.tier);
                     }
                     // Leaves cannot carry non-leaf masonry, wood's own 40% char specks (`CHAR`)
                     // and window `GLASS` panes are not structural masonry load, and vertical

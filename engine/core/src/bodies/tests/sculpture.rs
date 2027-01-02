@@ -129,8 +129,8 @@ fn falls(tier: Tier) {
     let (_bay, mut b) = world(tier);
     strike(&mut b, &[[-64, 66, -21], [-64, 66, -6], [-64, 66, 9], [60, 66, -9], [60, 66, 6], [60, 66, 21]]);
     let [cells, skin] = hanging(&mut b);
-    // Of two million cells. (A lump may have come to rest against another that fell on since: eight cells of one, on desktop.)
-    assert!(cells.len() <= 16 && skin.is_empty(), "{} cells and {} of skin hang, the highest {:?} {:?}", cells.len(), skin.len(), cells.last(), skin.last());
+    // Of two million cells. (What came to rest on a part of it that fell on later is asked about too: `laid`.)
+    assert!(cells.is_empty() && skin.is_empty(), "{} cells and {} of skin hang, the highest {:?} {:?}", cells.len(), skin.len(), cells.last(), skin.last());
     for (x, y) in [(0, 0), (-125, 15), (100, 0), (150, -50), (-100, 110), (95, 70), (-8, 160)] {
         assert_eq!(b.ground.kind_no_alloc(MID[0] + x, MID[1] + y, MID[2] + x / 10), 0, "a stroke still stands at {x}, {y} from its heart");
     }
@@ -320,4 +320,37 @@ fn a_blast_clears_one_cell_of_skin_and_leaves_a_thin_thing_two_cells_off() {
         }
     }
     assert!(cleared > 0 && spared > 2, "{cleared} cells of skin went, and {spared} of the spikes two cells off were there to be left");
+}
+
+/// The rockets that brought it down set it alight, and it burnt for minutes: its last cells went with no one asking what they
+/// had held, and a leg of eight metres was left in the air. Every place struck, as it was played.
+#[test]
+fn nothing_hangs_where_a_monument_blown_to_bits_burns_on() {
+    const HITS: [[i32; 3]; 39] = [
+        [77, 72, 0], [-51, 68, -17], [-46, 67, 13], [-79, 66, 21], [-88, 68, -5], [-87, 70, -18], [-67, 68, -17], [-53, 62, -9],
+        [-69, 65, -9], [-42, 61, 21], [48, 67, -17], [62, 59, -17], [57, 58, -17], [74, 61, -16], [77, 61, -13], [71, 54, -8],
+        [79, 65, 12], [82, 65, 1], [-67, 74, 21], [-68, 65, 18], [-69, 66, 20], [-66, 65, 18], [-62, 63, 9], [-62, 63, 8],
+        [-75, 64, 8], [-89, 69, 6], [-86, 67, 0], [-59, 62, -40], [-15, 68, -10], [32, 72, 25], [69, 69, 21], [69, 69, 21],
+        [69, 65, 6], [63, 66, 14], [57, 67, 21], [56, 67, 21], [54, 67, 22], [52, 66, 23], [52, 66, 23],
+    ];
+    let (_bay, mut b) = world(Tier::Desktop);
+    let step = |b: &mut Bodies| {
+        b.out.clear();
+        b.advance(1.0 / 60.0);
+    };
+    for [x, y, z] in HITS {
+        b.blast([MID[0] + x, y, MID[2] + z], 12, None, true);
+        for _ in 0..24 { step(&mut b); }
+    }
+    for _ in 0..60 * 15 { step(&mut b); }
+    assert!(b.fire.burning() > 1000, "it burns on");
+    for _ in 0..60 * 60 {
+        // (Put out, or the last of it would burn for minutes more. What burns as it falls lights it again.)
+        b.fire.alight.clear();
+        if b.busy() == 0 { break; }
+        step(&mut b);
+    }
+    assert_eq!(b.busy(), 0, "it came to rest: {} bodies, {} boxes, {} alight, more to follow: {}", b.list.len(), b.far.len(), b.fire.burning(), b.fire.undercut.waiting());
+    let [cells, skin] = hanging(&mut b);
+    assert!(cells.is_empty() && skin.is_empty(), "{} cells and {} of skin hang once it is out: {:?}", cells.len(), skin.len(), cells.first());
 }

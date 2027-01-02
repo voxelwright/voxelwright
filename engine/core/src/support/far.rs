@@ -541,6 +541,20 @@ pub(crate) fn hung(blocks: &Blocks, loose: &[bool], most: usize) -> Vec<[i32; 3]
     found.iter().take(most).map(|&(_, i)| middle(blocks, i)).collect()
 }
 
+/// The blocks that stay and lay against `loose` ones, the highest first: at most `most`.
+pub(crate) fn edge(blocks: &Blocks, loose: &[bool], most: usize) -> Vec<[i32; 3]> {
+    let [nx, ny, nz] = blocks.region.size;
+    let layer = nx * nz;
+    let stays = |i: usize| !loose[i] && blocks.count[i] > 0;
+    let on_edge = |i: usize| {
+        let (x, y, z) = blocks.region.place(i);
+        (y > 0 && loose[i - layer]) || (y + 1 < ny && loose[i + layer])
+            || (x > 0 && loose[i - 1]) || (x + 1 < nx && loose[i + 1])
+            || (z > 0 && loose[i - nx]) || (z + 1 < nz && loose[i + nx])
+    };
+    (0..loose.len()).rev().filter(|&i| stays(i) && on_edge(i)).take(most).map(|i| middle(blocks, i)).collect()
+}
+
 /// The middle of the lowest loose block that is over height `y`.
 pub(crate) fn loose_over(blocks: &Blocks, loose: &[bool], y: i32) -> Option<[i32; 3]> {
     (0..loose.len()).filter(|&i| loose[i]).map(|i| middle(blocks, i)).find(|at| at[1] >= y)

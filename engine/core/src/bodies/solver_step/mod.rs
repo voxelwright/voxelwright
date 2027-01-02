@@ -433,6 +433,7 @@ impl Bodies {
             self.tell_fire();
         }
         self.burn(world_dt);
+        self.follow_burnt(world_dt);
         // A fire beside something that goes up sets it off: asked five times a second, of some of what burns, and only
         // once a sector has been made that holds any such thing.
         self.since_lit += world_dt;
