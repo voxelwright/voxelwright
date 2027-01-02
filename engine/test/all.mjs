@@ -890,6 +890,7 @@ const ALL_CHECKS = [
   ['engine-live', 'node', ['test/engine-live.mjs'], false, here, { browser: true }],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
+  ['smoke-lens-gpu', 'node', ['test/smoke-lens-gpu.ts'], true],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
   ['autotile', 'node', ['test/autotile.mjs'], true],
   ['feature-cuts-compatibility', 'node', ['--test', '../games/voxels-world/test/feature-cuts/compatibility.test.mjs'], false],

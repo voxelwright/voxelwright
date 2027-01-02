@@ -7,7 +7,7 @@ import type { GameServices } from './services.ts'
 import type { createShaderProbeOwner } from './shader-probe-owner.ts'
 
 export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: ReturnType<typeof createShaderProbeOwner>) {
-  const { env, gpu: gpuSvc, sim, worldUi } = ctx.services
+  const { env, gpu: gpuSvc, camera, sim, worldUi } = ctx.services
   const shell = gpuSvc.shell!
   const march = gpuSvc.pipelines!.march
   const farModel = gpuSvc.pipelines!.farModel
@@ -80,6 +80,7 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getCarplayUnit: () => env.carplay.unit,
     getRacing: () => worldUi.racing,
     getPlayHooks: () => sim.playHooks,
+    getShot: () => camera.controller?.shot ?? null,
     getShaderProbeGpu: probe.gpu,
     getTaaPass: () => gpuSvc.pipelines!.taaPass,
     getClock: () => gpuSvc.frameLoop!.clock,

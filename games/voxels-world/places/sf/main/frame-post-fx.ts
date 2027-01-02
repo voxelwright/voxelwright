@@ -18,6 +18,7 @@ import type { RacingRibbonInput } from '../../../../../engine/page/racing/racing
 import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'
 import { createFroxelFogStage } from './frame-froxel.ts'
 import type { OverlayDrawResult, OverlayFrameInput, OverlayRendererDeps } from './frame-overlays-types.ts'
+import { smokeRunner } from './smoke-runner.ts'
 
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
@@ -233,6 +234,7 @@ export function createPostOverlayFx(
     sunDir: ZERO_V3 as readonly [number, number, number],
     day: 1,
     withReactive: false,
+    runner: 0,
   }
   const v4SdfStepScratch = {
     origin: ZERO_V3 as readonly [number, number, number],
@@ -867,6 +869,7 @@ export function createPostOverlayFx(
           v4SmokeDrawScratch.sunDir = march.sun.s
           v4SmokeDrawScratch.day = march.day
           v4SmokeDrawScratch.withReactive = useReact
+          v4SmokeDrawScratch.runner = smokeRunner(ph, v.eye, frameInput.drawPeople && !deps.getShot() ? deps.getFolk() : null)
           overlayGraph.addPass({
             name: 'post-gpu-smoke',
             kind: 'render',
