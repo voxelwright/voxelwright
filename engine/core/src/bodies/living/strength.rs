@@ -19,6 +19,8 @@ struct Strong {
     id: u32,
     /// Kilograms; 0: none any more.
     mass: f32,
+    /// Whether more of a wall comes down than they pay for (`breach/tear.rs`).
+    tears: bool,
     /// How many times they broke through something.
     broke: u32,
     /// The furniture they are in the middle of that has nothing left to break: it is not laid out again in every step.
@@ -47,6 +49,15 @@ struct Piece {
 pub(in crate::bodies) struct Strength {
     given: Vec<Strong>,
     pieces: Vec<Piece>,
+    /// The slabs that were torn out of walls and still move.
+    slabs: Vec<u32>,
+}
+
+impl Strength {
+    /// Whether a body was broken out of something by someone on foot, a moment ago.
+    pub(in crate::bodies) fn is_piece(&self, id: u32) -> bool {
+        self.pieces.iter().any(|p| p.id == id)
+    }
 }
 
 impl Live {
@@ -82,14 +93,38 @@ impl Bodies {
             return false;
         }
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
-            one.mass = mass;
+            (one.mass, one.tears) = (mass, false);
         } else if mass > 0.0 {
             // (Who is gone is forgotten here: an id is given once, so nobody is taken for them till then.)
             let list = &self.list;
             self.strength.given.retain(|s| list.iter().any(|b| b.id == s.id && b.live.is_some()));
-            self.strength.given.push(Strong { id, mass, broke: 0, spent: Vec::new(), air: 0, longest: 0 });
+            self.strength.given.push(Strong { id, mass, tears: false, broke: 0, spent: Vec::new(), air: 0, longest: 0 });
         }
         true
+    }
+
+    /// Whether the walls they break through with the strength they have now tear open round them: more of the wall comes down,
+    /// some of it in slabs, and it costs them nothing more. `smash` takes it back. False, and nothing changed, if they have
+    /// no strength.
+    pub fn rupture(&mut self, id: u32, on: bool) -> bool {
+        let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id && s.mass > 0.0) else { return false };
+        one.tears = on;
+        true
+    }
+
+    /// Whether the walls that the body at `i` breaks tear open.
+    pub(in crate::bodies) fn tears(&self, i: usize) -> bool {
+        self.strength.given.iter().any(|s| s.id == self.list[i].id && s.tears)
+    }
+
+    /// How many slabs out of walls still move, and the bodies made from `first` on are some more.
+    pub(in crate::bodies) fn slabs_about(&mut self) -> usize {
+        let list = &self.list;
+        self.strength.slabs.retain(|id| list.iter().any(|b| b.id == *id));
+        self.strength.slabs.len()
+    }
+    pub(in crate::bodies) fn lies_about(&mut self, first: u32) {
+        self.strength.slabs.extend(self.list.iter().filter(|b| b.id >= first).map(|b| b.id));
     }
 
     /// How many times a walking figure has broken through something with its strength since it was made. 0 for all others.
@@ -148,7 +183,7 @@ impl Bodies {
         let list = &self.list;
         for one in self.strength.given.iter_mut().filter(|s| s.mass > 0.0) {
             if !list.iter().any(|b| b.id == one.id && b.live.as_ref().is_some_and(|l| l.may_be_strong())) {
-                one.mass = 0.0;
+                (one.mass, one.tears) = (0.0, false);
             }
         }
     }
@@ -156,7 +191,7 @@ impl Bodies {
     /// It has strength no more: it was put somewhere else, or up a wall.
     pub(super) fn weakens(&mut self, id: u32) {
         if let Some(one) = self.strength.given.iter_mut().find(|s| s.id == id) {
-            one.mass = 0.0;
+            (one.mass, one.tears) = (0.0, false);
         }
     }
 

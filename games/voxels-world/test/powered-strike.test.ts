@@ -557,6 +557,23 @@ for (const path of ['immediate', 'paged', 'paged timeout']) for (const radius of
 
 // What goes out with each mover step. Everything that ends a sustained run must
 // end it here at once, before the mover has answered again.
+test('only the switch asks for walls that tear, and for as long as the strength lasts', t => {
+  const { controls } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const player = Object.create(me, { feet: { value: { at: [0, 0, 60], yaw: 0, speed: 70 } }, aloft: { value: false } })
+  const core = { world_stops: (_x: number, y: number, z: number) => Number(z === 0 || y < 0), world_kind: () => MAT.PLASTER }
+  for (const rupture of [undefined, false, true]) {
+    const tool = localStrike(controls, player, core, () => {}, () => false, undefined, rupture)
+    tool.pick(true)
+    controls.press!(true)
+    for (let i = 0; i < 32; i++) tool.step(1 / 60, [{ id: me.id, speed: 70, feet: 1, aloft: false }])
+    assert.deepEqual(tool.smash(), { id: me.id, mass: SUSTAINED_MASS, ...(rupture ? { rupture: true } : {}) })
+    controls.press!(false)
+    assert.equal(tool.smash(), null)
+    tool.pick(false)
+  }
+})
+
 test('a sustained run is told step by step and every exit takes it away', t => {
   const { controls, events } = controlsFor(t)
   const { me } = course({ fps: 60 })

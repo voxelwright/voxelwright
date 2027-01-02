@@ -346,6 +346,13 @@ export interface Person {
     /** The planted left shoe in world cells when a driver has room only to turn. */
     catchAt?: readonly [number, number, number]
   }
+  /**
+   * They run with the strength to go through a wall (#2969), and this is what is ahead. Gone the moment that run ends.
+   * `run`: which hold of it this is. `reach`: seconds to the first solid face at the speed they go, null beyond 0.4. `gap`: cells from the feet
+   * along the way they go to the first solid face at the height of the shoulders, null if there is none. `broke`: confirmed breaks by
+   * them in this run. `since`: seconds of the world since the last one, null before the first.
+   */
+  barge?: { run: number; reach: number | null; gap: number | null; broke: number; since: number | null }
   /** True when horizontal movement input is actively requested (defined even while crouched or strafing, independent of `footMotion`). */
   moveInput?: boolean
   /** What they hold up before them and look at (a phone), 0 to 1. */

@@ -66,9 +66,14 @@ fn stand(bodies: &mut Bodies, cells: &[[i32; 3]]) -> usize {
 
 /// Someone at a sprint along `LINE` from `a` 24 on, in a room turned by so much.
 fn ready(things: Things, turn: f32, mass: f32) -> Room {
+    ready_on(|| street(0, &[]), things, turn, mass)
+}
+
+/// The same, on other ground than a street of nothing else.
+fn ready_on(lay: impl FnOnce() -> Street, things: Things, turn: f32, mass: f32) -> Room {
     // (The room before it stood under the same number, and `clear` leaves it where it was.)
     crate::bay::reset();
-    let street = street(0, &[]);
+    let street = lay();
     crate::bay::landmarks(true);
     let site = Site::level(CORNER.map(|v| v * 10), (turn * 1e6) as i32, FOOT);
     let uses = [crate::houses::ShopUse::Salon; 3];
@@ -276,6 +281,109 @@ fn cells_in_the_shape_of_furniture_stand_by_the_rule_for_walls() {
         assert_eq!(room.bodies.ground.edits.len(), 1, "{what}: nothing of it is broken");
         assert!(room.along() < 170.0 && room.slowest < 5.0, "{what}: it stops them, at {} and {}", room.along(), room.slowest);
     }
+}
+
+/// A wall that tears open round them keeps what stands against it beside the opening, and stays up behind that.
+#[test]
+fn a_tear_leaves_the_furniture_along_the_wall() {
+    for (aside, at) in [(-30.0, 190.0), (-30.0, 192.0), (30.0, 190.0), (30.0, 192.0)] {
+        let things: Things = &[("wall", [196.0, 0.0, LINE], 0), ("chair", [at, 0.0, LINE + aside], 2)];
+        let went = |tears: bool| {
+            let mut room = ready(things, 0.0, STRONG);
+            let chair = pieces(things, 0.0).swap_remove(1);
+            let behind: Vec<[i32; 3]> = chair.iter().map(|c| [c[0] + 1, c[1], c[2]]).filter(|c| !chair.contains(c) && room.bodies.ground.solid(c[0], c[1], c[2])).collect();
+            let wall: Vec<[i32; 3]> = (0..30).flat_map(|y| (700..780).flat_map(move |z| (746..752).map(move |x| [x, FOOT + y, z]))).filter(|c| room.bodies.ground.solid(c[0], c[1], c[2])).collect();
+            assert!(room.bodies.rupture(room.id, tears));
+            room.go(100);
+            assert!(room.along() > 220.0, "through the wall: {}", room.along());
+            let left = room.left(things)[1];
+            (left, behind.len(), stand(&mut room.bodies, &behind), wall.len() - stand(&mut room.bodies, &wall))
+        };
+        let (plain, torn) = (went(false), went(true));
+        eprintln!("{at} {aside}: {plain:?}, torn {torn:?}");
+        assert!(torn.3 > plain.3 + 60, "{aside}: the wall is torn: {plain:?} {torn:?}");
+        assert!(torn.0 == plain.0 && torn.0[2] > 20, "{aside}: the chair is as it was: {plain:?} {torn:?}");
+        assert!(torn.1 > 3 && torn.1 == torn.2, "{aside}: and the wall behind it stands: {torn:?}");
+    }
+}
+
+/// The wall next door, in one line with theirs and touching it, is another building's and stands.
+#[test]
+fn a_tear_ends_where_the_building_does() {
+    // (Theirs ends a little beside them.)
+    let things: Things = &[("wall", [196.0, 0.0, LINE - 136.0], 0)];
+    let mut room = ready(things, 0.0, STRONG);
+    let end = (700..800).rev().find(|&z| room.bodies.ground.solid(748, FOOT + 10, z)).expect("a wall") + 1;
+    let of = |bodies: &mut Bodies, z: std::ops::Range<i32>| (FOOT..FOOT + 30).flat_map(|y| z.clone().flat_map(move |z| (745..753).map(move |x| [x, y, z]))).filter(|c| bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>();
+    let theirs = of(&mut room.bodies, end - 30..end);
+    assert!(crate::bay::house_at([748, FOOT + 10, end - 1]).is_some() && crate::bay::house_at([748, FOOT + 10, end]).is_none());
+    let next: Vec<Run> = (FOOT..FOOT + 30).flat_map(|y| (end..end + 30).map(move |z| Run { x0: 748, x1: 750, y, z, kind: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::OWN) })).collect();
+    room.bodies.ground.push(Edit::Runs(next), false, None);
+    room.bodies.ground.worlds_own = room.bodies.ground.edits.len();
+    let door = of(&mut room.bodies, end..end + 30);
+    assert!(room.bodies.rupture(room.id, true));
+    room.go(100);
+    let lost = theirs.len() - stand(&mut room.bodies, &theirs);
+    eprintln!("theirs ends at {end}, {lost} cells of it gone");
+    assert!(room.along() > 220.0 && lost > 200, "{} {lost}", room.along());
+    // (The opening itself is as wide as it always was.)
+    let aside: Vec<[i32; 3]> = door.into_iter().filter(|c| c[2] > 744).collect();
+    assert_eq!(stand(&mut room.bodies, &aside), aside.len(), "the next building's");
+}
+
+/// A whole building's wall outside every lot, which touches the wall of a building of the map. That one's lot reaches out over the
+/// opening, and its wall stands all the same.
+#[test]
+fn a_tear_outside_every_lot_ends_at_the_next_one() {
+    use sim_scenarios::{SyntheticBaySpec, SyntheticBuilding, build_bay1_bytes, load_bay_bytes};
+    let plaster = crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::OWN);
+    // (Theirs ends a little beside them, at the lot's side.)
+    let (things, end): (Things, i32) = (&[("wall", [196.0, 0.0, LINE - 136.0], 0)], 746);
+    let lay = || {
+        let mut spec = SyntheticBaySpec::fine_128m(20);
+        let verts = vec![[600, end, 3], [1000, end, 3], [1000, end + 200, 3], [600, end + 200, 3 | 4]];
+        spec.buildings.push(SyntheticBuilding { verts, roof: 140, wall: plaster, trim: plaster, style: 30 | (30 << 8) | 1 << 16 | 7 << 24, base: 20 });
+        load_bay_bytes(&build_bay1_bytes(&spec)).unwrap();
+        Street
+    };
+    let mut room = ready_on(lay, things, 0.0, STRONG);
+    let fill = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, kind: Kind| Edit::Runs(y.flat_map(|y| (end..end + 40).map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind }).collect());
+    for edit in [fill(690..810, FOOT..FOOT + 60, 0), fill(690..810, FOOT - 4..FOOT, plaster), fill(748..750, FOOT..FOOT + 30, plaster)] {
+        room.bodies.ground.push(edit, false, None);
+    }
+    room.bodies.ground.worlds_own = room.bodies.ground.edits.len();
+    assert!(breakup::building_of(748, end - 1).is_none() && breakup::building_of(748, end).is_some() && breakup::building_out_to(748, end - 1) == breakup::building_of(748, end));
+    assert!(crate::bay::house_at([748, FOOT + 10, end - 1]).is_some() && crate::bay::house_at([748, FOOT + 10, end]).is_none());
+    let of = |bodies: &mut Bodies, z: std::ops::Range<i32>| (FOOT..FOOT + 30).flat_map(|y| z.clone().flat_map(move |z| (748..750).map(move |x| [x, y, z]))).filter(|c| bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>();
+    let (theirs, next) = (of(&mut room.bodies, end - 30..end), of(&mut room.bodies, end..end + 40));
+    assert!(room.bodies.rupture(room.id, true));
+    room.go(100);
+    let (lost, other) = (theirs.len() - stand(&mut room.bodies, &theirs), next.len() - stand(&mut room.bodies, &next));
+    eprintln!("{lost} cells of theirs gone, {other} of the {} next door", next.len());
+    assert!(room.along() > 220.0 && lost > 200 && next.len() == 2400 && other == 0, "{} {lost} {other}", room.along());
+}
+
+/// A house's wall that stands on a foot of something else: each cell is asked whose it is, not each column by its lowest.
+#[test]
+fn a_wall_on_another_foot_tears_over_it() {
+    let went = |foot: bool| {
+        let things: Things = &[("wall", [196.0, if foot { 20.0 } else { 0.0 }, LINE], 0)];
+        let mut room = ready(things, 0.0, STRONG);
+        if foot {
+            let runs: Vec<Run> = (FOOT..FOOT + 5).flat_map(|y| (700..780).map(move |z| Run { x0: 748, x1: 750, y, z, kind: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::OWN) })).collect();
+            room.bodies.ground.push(Edit::Runs(runs), false, None);
+            room.bodies.ground.worlds_own = room.bodies.ground.edits.len();
+            assert!(crate::bay::house_at([748, FOOT + 2, 740]).is_none() && crate::bay::house_at([748, FOOT + 8, 740]).is_some());
+        }
+        let wall: Vec<[i32; 3]> = (0..30).flat_map(|y| (700..780).flat_map(move |z| (748..750).map(move |x| [x, FOOT + y, z]))).filter(|c| room.bodies.ground.solid(c[0], c[1], c[2])).collect();
+        assert!(room.bodies.rupture(room.id, true));
+        room.go(100);
+        assert!(room.along() > 220.0, "{}", room.along());
+        wall.into_iter().filter(|c| !room.bodies.ground.solid(c[0], c[1], c[2])).collect::<Vec<_>>()
+    };
+    let (whole, two) = (went(false), went(true));
+    eprintln!("{} cells gone of one wall, {} of one on a foot", whole.len(), two.len());
+    assert!(whole.len() > 400 && whole == two);
 }
 
 /// Cells that somebody put there, of one kind, in the world's own.

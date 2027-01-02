@@ -528,6 +528,9 @@ fn display_glass(kind: Kind) -> bool {
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
+    /// So many of the first edits are a test's town and nobody's work (`changed_by`).
+    #[cfg(test)]
+    pub(crate) worlds_own: usize,
     blast_patch: Option<ground::BlastPatch>,
     pub(crate) confirmed: crate::paged::Confirmed,
     pub(crate) predicted: crate::paged::PredictedOpenings,

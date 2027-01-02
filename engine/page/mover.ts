@@ -158,6 +158,7 @@ type Core = DisplayCore & CoreSubset<
   /** How many things someone on foot has gone through by their own strength (#2969). Not in every core yet. */
   living_smashed?: (id: number) => number
   living_footless?: (id: number) => number
+  living_rupture?: (id: number, on: number) => number
 }
 /** The core's joint for each of the page's handles (#166): the page names a joint before the core has made it. */
 const joints = new Map<number, number>()
@@ -892,6 +893,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         const from = performance.now()
         const had = ask.smash && core.living_smashed?.(ask.smash.id)
         if (ask.smash) core.living_smash?.(ask.smash.id, ask.smash.mass)
+        if (ask.smash?.rupture) core.living_rupture?.(ask.smash.id, 1)
         n = advanceOrFlush(bounded ? Math.min(action.value, pace.most()) : action.value)
         // (It never outlives the step it came with.)
         if (ask.smash) core.living_smash?.(ask.smash.id, 0)

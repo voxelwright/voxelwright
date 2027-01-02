@@ -583,7 +583,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   ]
   const powered = strikeEnabled(query, LOCAL?.id, PUBLIC_RELEASE, !!far || !!joined) && core.world_stops
     ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() || deps.outOfHand() ||
-      deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded(), () => mover.rise?.())
+      deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded(), () => mover.rise?.(), query.get('rupture') === '1')
     : null
   if (powered) {
     tools.push(powered.tool)

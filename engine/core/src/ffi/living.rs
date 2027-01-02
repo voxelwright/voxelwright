@@ -98,6 +98,14 @@ pub extern "C" fn living_smash(id: u32, mass: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).smash(id, mass) as u32)
 }
 
+/// Whether the walls that a walking figure breaks through with the strength `living_smash` has given it tear open round it
+/// (#2969): plates of the same wall come down with the opening, some as slabs that stay lying, at no cost to it. 1: yes.
+/// Every `living_smash` sets it back to no. Returns 0, and changes nothing, if it has no strength.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_rupture(id: u32, on: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).rupture(id, on != 0) as u32)
+}
+
 /// How many times a walking figure has itself broken through something with the strength `living_smash` gave it, since it was
 /// made: counted where the break is accepted, and kept while that strength is changed or taken away. 0 for anyone else.
 #[unsafe(no_mangle)]

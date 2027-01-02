@@ -136,6 +136,9 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
           cabinSeal,
           person: (id) => id !== 0 && id === deps.getPlayHooks()?.me.id,
           crashFelt: () => (deps.getPlayHooks()?.alive.tune.crashFeel ?? 1) >= 0.5,
+          // What a powered runner breaks is heard as what it is (#2969) where the rest of that is on too: the strike tool, and
+          // `?rupture=1` with it (`local-strike.ts`, which then sets `me.barging`).
+          breaksHeard: () => !!deps.getPlayHooks()?.me.barging,
           driving: () => {
             const aliveNow = deps.getPlayHooks()?.alive
             const r = aliveNow?.riding

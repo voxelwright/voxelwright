@@ -108,6 +108,8 @@ export interface AiSfxPlay {
   size: number
   force: number
   dur?: number
+  /** Seconds at the end of it (`dur`, or its own end if that comes first) over which it dies away, evenly in dB. Left out: what `dur` cuts is let go in 0.04, straight down. */
+  fade?: number
   pitch?: number
   basePitch?: number
 }
@@ -1536,11 +1538,17 @@ export function createAiAudio(
     }
 
     src.start(startAt)
-    if (trimmed) {
+    if (o.fade) {
+      // (What is already as quiet as the end of the ramp is left as it is: the ramp would go up, and from 0 there is none.)
+      if (level > 0.0001) {
+        gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - o.fade))
+        gain.gain.exponentialRampToValueAtTime(0.0001, stopAt)
+      }
+    } else if (trimmed) {
       gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - 0.04))
       gain.gain.linearRampToValueAtTime(0.0001, stopAt)
-      src.stop(stopAt + 0.02)
     }
+    if (trimmed) src.stop(stopAt + 0.02)
 
     // Keep recently played SFX protected in the SFX pool for a short window after playback.
     const holdMs = Math.max(1500, Math.min(8000, (buf.duration || 0.5) * 1000 + 1000))

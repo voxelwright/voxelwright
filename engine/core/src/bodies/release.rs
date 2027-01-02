@@ -639,6 +639,51 @@ impl Bodies {
         };
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        self.release_from(low, size, (at, radius), max_bodies, crush_tag)
+    }
+
+    /// What nothing holds up in the box of `size` from `low` on comes loose: at once, or after what is still being asked in
+    /// some of the same place.
+    pub(super) fn release_within(&mut self, low: [i32; 3], size: [usize; 3], (at, radius): ([i32; 3], i32), max_bodies: usize, crush_tag: u32) {
+        let waits = self.support_jobs.iter().any(|j| (0..3).all(|a| low[a] < j.low()[a] + j.size()[a] as i32 && j.low()[a] < low[a] + size[a] as i32));
+        if !waits {
+            self.release_from(low, size, (at, radius), max_bodies, crush_tag);
+            return;
+        }
+        self.wake_in_cells(low, [0, 1, 2].map(|a| low[a] + size[a] as i32), 2);
+        if self.support_jobs.len() >= self.support_job_limit() {
+            self.finish_front_support_job();
+        }
+        let mut job = crate::support::SupportJob::new_deferred(low, size, Some((at, radius)), max_bodies, self.ground.edit_gen);
+        job.set_phone(self.tier == Tier::Phone);
+        job.set_crush_tag(crush_tag);
+        self.queue_support(job);
+    }
+
+    /// Lets go, at once, of cells that are known to hang on nothing. Nothing else near them is asked about.
+    pub(super) fn release_cells(&mut self, cells: &[[i32; 3]], max_bodies: usize) -> usize {
+        if cells.is_empty() {
+            return 0;
+        }
+        let (lo, hi) = breach::bounds(cells.iter().copied());
+        // (With air all round them in their box: what is at the edge of one counts as held.)
+        let (low, size) = (lo.map(|v| v - 1), [0, 1, 2].map(|a| (hi[a] - lo[a] + 3) as usize));
+        let mut near = self.ground.region(low, size);
+        near.sectors(|sx, sy, sz, region| region.leave_fittings([sx, sy, sz]));
+        let mut region = Region::new(low, size);
+        for c in cells {
+            let [x, y, z] = [0, 1, 2].map(|a| (c[a] - low[a]) as usize);
+            let i = region.at(x, y, z);
+            region.cells[i] = near.cells[i];
+        }
+        self.wake_in_cells(low, hi.map(|v| v + 2), 2);
+        let at = Some((lo, 0));
+        let (pieces, dust) = support::release(&mut region, at);
+        self.take_release(pieces, dust, at, max_bodies, ReleaseSource::Support(0))
+    }
+
+    /// What nothing holds up in the box of `size` from `low` on comes loose, at once.
+    pub(super) fn release_from(&mut self, low: [i32; 3], size: [usize; 3], (at, radius): ([i32; 3], i32), max_bodies: usize, crush_tag: u32) -> usize {
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
         super::stats::tally(|t| t.sync_releases += 1);
         super::stats::tally(|t| t.sync_cells = t.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2])));

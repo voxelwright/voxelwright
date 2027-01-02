@@ -15,6 +15,10 @@
 //! (`open_breaches`), where a crash's own damage is done too: until then the touches go by their places in the list.
 use super::*;
 
+mod tear;
+#[cfg(test)]
+pub(super) use tear::SLABS_IN_ALL;
+
 /// How a thin thing of some stuff gives way to a car.
 struct Thin {
     /// What it takes to break one cell out of it (joules).
@@ -141,6 +145,8 @@ pub(super) struct Breach {
     vel: V,
     /// Whether it is a tree's stem (`trunk.rs`), whose crown comes down.
     tree: bool,
+    /// The wall in it, if more of that is to come down with it (`tear.rs`).
+    wall: Option<tear::Wall>,
 }
 
 /// Who changed the cells of a box of the world (`Ground::changed_by`).
@@ -151,11 +157,16 @@ struct Changed {
 }
 
 impl Changed {
+    /// Whether a cell is in it.
+    fn asked(&self, c: [i32; 3]) -> bool {
+        (0..3).all(|a| (0..self.size[a]).contains(&(c[a] - self.lo[a])))
+    }
+
     /// Of a cell in it.
     fn by(&self, c: [i32; 3]) -> u8 {
         let Some(who) = &self.who else { return 0 };
         let [x, y, z] = [0, 1, 2].map(|a| c[a] - self.lo[a]);
-        debug_assert!((0..3).all(|a| (0..self.size[a]).contains(&[x, y, z][a])), "a cell out of what was asked for");
+        debug_assert!(self.asked(c), "a cell out of what was asked for");
         who[((y * self.size[2] + z) * self.size[0] + x) as usize]
     }
 }
@@ -164,7 +175,7 @@ impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
     pub(super) fn of_a_tree(car: u32, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
         let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
-        Breach { car, boat: false, runner: false, cells, drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
+        Breach { car, boat: false, runner: false, cells, drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle, face, vel, tree: true, wall: None }
     }
 }
 
@@ -430,7 +441,7 @@ impl Bodies {
 
     /// The furniture that someone on foot runs into without touching it, if that is all there is to break.
     fn brushed(&mut self, who: usize, n: V) -> Option<Breach> {
-        let mut found = Breach { car: self.list[who].id, boat: false, runner: true, cells: Vec::new(), drawn: Vec::new(), furniture: true, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face: 0, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[who].id, boat: false, runner: true, cells: Vec::new(), drawn: Vec::new(), furniture: true, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face: 0, vel: [0.0; 3], tree: false, wall: None };
         self.take_pieces(who, scale(n, -1.0), None, &mut found);
         let &(at, face, _) = found.cells.first()?;
         found.face = face;
@@ -626,7 +637,7 @@ impl Bodies {
             Some(changed) => bodies.gives_to_a_runner(changed, c),
             None => bodies.light_built(boat, c),
         };
-        let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
+        let mut found = Breach { car: self.list[car].id, boat, runner, cells: Vec::new(), drawn: Vec::new(), furniture: false, pieces: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false, wall: None };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -706,6 +717,9 @@ impl Bodies {
         }
         if runner {
             found.furniture = found.cells.is_empty();
+            if self.tears(car) {
+                found.wall = Some(tear::Wall { thin: a, cells: found.cells.iter().map(|c| c.0).collect() });
+            }
             self.take_pieces(car, dir, Some(at), &mut found);
         }
         if found.cells.is_empty() || runner && self.of_trees(&found.cells, under) {
@@ -730,9 +744,13 @@ impl Bodies {
             // (The picture is told in the same rows: in what is air to a body they change nothing else.)
             gap.drawn.retain(|&(c, _)| self.ground.kind(c[0], c[1], c[2]) == 0);
             gap.cells.extend(std::mem::take(&mut gap.drawn).into_iter().map(|(c, kind)| (c, kind, true)));
-            let mut runs: Vec<Run> = gap.cells.iter().map(|&(c, ..)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
+            let way = gap.wall.as_ref().map_or(0, |w| w.thin);
+            let torn = gap.wall.take().map(|wall| self.tear(&gap, &wall)).filter(|t| !t.cells.is_empty());
+            let more = torn.iter().flat_map(|t| t.cells.iter().map(|c| c.0).chain(t.drawn.iter().copied()));
+            let mut runs: Vec<Run> = gap.cells.iter().map(|c| c.0).chain(more).map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
             runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
-            runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 == b.x0 && { a.x1 = b.x1; true });
+            // (A cell of the picture may be told twice: it lies on two plates of a tear.)
+            runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 >= b.x0 && { a.x1 = a.x1.max(b.x1); true });
             self.change(runs);
             self.crushes += 1;
             let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, gap.car, u32::from(material(gap.face)));
@@ -795,14 +813,34 @@ impl Bodies {
                 self.release_tree(foot, 2, top, crown, before, CRASH_LUMPS, material(gap.face));
                 continue;
             }
+            // What the opening and the tear held up, and not what the slabs are taken from.
+            let spent = (self.next - before) as usize;
+            let (mut lo, mut hi, mut topped) = (lo, hi, topped);
+            if let Some(torn) = &torn {
+                self.slabs(&gap, torn, way);
+                let (low, high) = bounds(torn.cells.iter().map(|c| c.0));
+                (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(low[a])), [0, 1, 2].map(|a| hi[a].max(high[a])));
+                topped |= torn.cells.iter().any(|(c, _)| self.ground.solid(c[0], c[1] + 1, c[2]));
+            }
             // Nothing stood on it: a lamp over it hangs on a wire thinner than a cell, and would be taken for loose.
             if gap.furniture && !topped {
                 continue;
             }
             // What the whole of it held up, and not only what was over the place the car met: the top of a wide pane hung there.
-            let left = CRASH_LUMPS.saturating_sub((self.next - before) as usize);
+            let left = CRASH_LUMPS.saturating_sub(spent);
             // (As far up as that may be, if anything stands on it.)
             let over = if topped { OVER } else { ROUND };
+            if let Some(torn) = &torn {
+                let left = left.saturating_sub(self.release_cells(&torn.loose, left));
+                // As far round it as round an opening, and no farther in front of the wall and behind it: a box as deep as a tear is
+                // wide let a table's top go that had hung there on its own. Under it only the floor is in the box, and stays: what
+                // is lowest in a box counts as held, and hangs on for good if it is no floor. A floor looked at from farther under
+                // and so far to all sides was found to carry less than it does.
+                let low = [lo[0] - ROUND, lo[1] - 1, lo[2] - ROUND];
+                let size = [hi[0] - lo[0] + 1 + 2 * ROUND, hi[1] - lo[1] + 2 + over, hi[2] - lo[2] + 1 + 2 * ROUND].map(|s| s as usize);
+                self.release_within(low, size, ([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0), left, 0);
+                continue;
+            }
             let (wide, below) = ((hi[0] - lo[0]).max(hi[2] - lo[2]) + 1 + 2 * ROUND, hi[1] - lo[1] + 1 + ROUND);
             let size = [wide, (below + over).max(2 * below), wide].map(|s| s as usize);
             self.release_box_below_tagged([(lo[0] + hi[0]) / 2, hi[1] + 1, (lo[2] + hi[2]) / 2], 0, size, below, left, 0);

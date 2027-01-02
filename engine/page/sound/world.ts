@@ -71,6 +71,8 @@ export interface Scene {
   person?(id: number): boolean
   /** Whether a crash is heard by what it took of the cars in it, once (#2017, the Race Tuner's `crashFeel`; left out: it is). False: by how fast they closed, for each meeting told. */
   crashFelt?(): boolean
+  /** Whether each thing someone on foot breaks is heard as what it is made of, over the thud of their body (#2969). Left out or false: the thud alone. */
+  breaksHeard?(): boolean
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
   driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
@@ -85,6 +87,21 @@ interface Body { born: { cells: number; faces: Uint32Array } }
 const BLOW = 30
 /** The most blows played as themselves in one telling; the rest go into the rubble's bed. */
 const BLOWS = 5
+/** Seconds for which the same stuff, broken again by the same person, is not heard again, and within how many cells of where it was. */
+const BREAK_QUIET = 0.22, BREAK_NEAR = 12
+/**
+ * Within how many cells the panes told of are one front's: as far as one tear (`core/src/bodies/breach/tear.rs`) reaches from
+ * where it is told, at the chest of who made it. To the side half the opening (3), what is torn beside it (8) and what then
+ * hangs on nothing (6); up to the top of the opening (8), and 9 and 6 more; and 9 along the way where the wall is at a slant:
+ * hypot(17, 23, 9) = 30.
+ */
+const PANE_NEAR = 30
+/** How hard at most the panes of a front someone ran through are heard, over the breaking of its frame. */
+const PANE_MOST = 0.6
+interface Pane { at: [number, number, number]; t: number }
+const within = (a: readonly [number, number, number], b: readonly [number, number, number], cells: number) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= cells
+/** What walls are made of: broken by someone on foot, these have weight. */
+const WALLS: ReadonlySet<string> = new Set(['plaster', 'brick', 'concrete'])
 /** Acoustic powertrain class for driven vehicles (routes distinct beds, foley, and horns). */
 export type VehiclePowertrain = 'combustion' | 'electric' | 'scooter'
 /** Lifelike exterior & stuck-in-traffic sound events emitted by autonomous Waymo/PayMo robotaxis. */
@@ -140,6 +157,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const struckQuiet = new Map<number, { until: number; hard: number }>()
   /** The same for two that met, whichever of them the core names first: a third that one of them meets next is heard. */
   const pairQuiet = new Map<number, { until: number; hard: number }>()
+  /** What someone on foot broke last, by who and by what it is made of: until when it is quiet, and where it was. */
+  const brokeQuiet = new Map<number, { until: number; at: [number, number, number]; bump: boolean }>()
+  /** Panes heard lately as their dust, and as broken by someone on foot: neither is heard again as the other. Kept only while breaks are heard. */
+  const paneDust: Pane[] = [], paneBroke: Pane[] = []
+  const paneNear = (panes: readonly Pane[], at: readonly [number, number, number], now: number) => panes.some((p) => now - p.t < BREAK_QUIET && within(p.at, at, PANE_NEAR))
+  const paneKept = (panes: Pane[], at: readonly [number, number, number], now: number) => {
+    while (panes.length && now - panes[0].t >= BREAK_QUIET) panes.shift()
+    panes.push({ at: [...at], t: now })
+  }
+  let breaksWarm = false
   /** When each scraping car's next stretch of the clip is due: each runs on under the one after it, so it is one sound. */
   const scrapeDue = new Map<number, number>()
   /** Cooldown map per vehicle for continuous shredded bare-rim asphalt scraping (#2168). */
@@ -165,6 +192,39 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const stuff = (kind: number) => MATERIALS[kind & 15] ?? 'brick'
   /** How big a piece of so many cells is against a patch's own size (30 cm). */
   const sized = (cells: number) => Math.min(8, Math.max(0.4, (Math.cbrt(cells) / M) / 0.3))
+
+  /**
+   * What someone on foot went through (#2969), as what it is made of. How hard goes by what it cost them, the push
+   * times the speed: a house's back wall at a run is 1, a partition 0.86, a table 0.45. Recordings only.
+   * Answers whether the low thud under this break is its own, so that the body's is not heard on top of it.
+   */
+  const brokeThrough = (s: Told['struck'][number], now: number): boolean => {
+    const mat = stuff(s.kindB), broken = mat === 'steel' ? WORLD.carCrunch : BREAK[mat] ?? BREAK.brick
+    const hard = s.push * s.speed, key = s.a * 16 + (s.kindB & 15), last = brokeQuiet.get(key)
+    if (!(hard > 0)) return false
+    // A pane that broke is told as its dust too, and is heard there.
+    if (broken === BREAK.glass && paneNear(paneDust, s.at, now)) return false
+    // The same wall told again is one break, however hard it is told; another one just behind it is its own.
+    if (last && now < last.until && within(last.at, s.at, BREAK_NEAR)) return last.bump
+    if (brokeQuiet.size > 256) brokeQuiet.clear()
+    const force = Math.min(1, (hard / 80000) ** 0.2), how = { at: s.at, reach: 18, travels: false, sampleOnly: true }
+    const wall = WALLS.has(mat), bump = !wall && force > 0.5
+    brokeQuiet.set(key, { until: now + BREAK_QUIET, at: [...s.at], bump })
+    if (broken === BREAK.glass) paneKept(paneBroke, s.at, now)
+    // Room is left for what sounds with it: the boom under a wall, the knock and often a pane with wood.
+    const own = wall ? 0.35 * force : mat === 'wood' ? 0.36 + 0.2 * force : force
+    // A wall has weight: the start of the boom's recording, loudest at once and falling away from there (`fade`), some
+    // 15 dB down in a quarter of a second. Left at one level it swelled until it was cut. The music steps back for it
+    // as for any loud hit (`ai.ts`), and nothing else a blast does is done.
+    if (wall) voice.play(WORLD.boom, { ...how, force: 0.66 * force ** 4, size: 1.3, dur: 1.1, fade: 1.1 })
+    voice.play(broken, { ...how, force: own, size: 0.8 + 0.7 * force })
+    // The recordings of wood breaking are thin and up to 7 dB under the others: the knock on it gives it its body.
+    if (mat === 'wood') voice.play(HIT.wood, { ...how, force: own, size: 0.9 + 0.5 * force })
+    // Anything else met at a run is felt as a low thud under it; what gives as easily as a table is not.
+    if (bump) voice.play(WORLD.carBump, { ...how, force: 0.4 * force ** 3, size: 1.5 })
+    count.blows++
+    return bump
+  }
 
   /** A blast: its crack, for those near, and its boom, which carries. Heard as late as it is far. */
   const blast = (at: readonly [number, number, number], radius: number) => {
@@ -669,11 +729,19 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
-      let glassPlayed = 0, leavesPlayed = 0
+      const breaks = scene.breaksHeard?.() === true
+      // (Pushed level: what gives under someone who lands on it is no wall they ran through.)
+      const through = breaks ? told.struck.filter((s) => (s.flags & 13) === 13 && s.b === 0 && Math.hypot(s.way[0], s.way[2]) > 0.5) : []
+      let glassPlayed = 0, leavesPlayed = 0, panePlayed = false
       for (const d of told.dust) {
-        if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
+        if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3 && !(breaks && paneNear(paneBroke, d.at, now))) {
+          // The panes of a front someone runs through are one crash with its frame, told as many rows: heard once, and not over the heaviest wall.
+          const front = through.some((s) => within(s.at, d.at, PANE_NEAR))
+          if (front && panePlayed) continue
+          if (front) panePlayed = true
           glassPlayed++
-          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+          if (breaks) paneKept(paneDust, d.at, now)
+          voice.play(BREAK.glass, { at: d.at, force: Math.min(front ? PANE_MOST : 1, 0.42 + d.amount / 40), reach: 8 })
         }
         // Something going through leaves (#1447): the solver tells it a few times a second, more for more of it in them.
         else if ((d.kind & 15) === 13 && leavesPlayed < 2) {
@@ -686,6 +754,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (const s of told.struck) {
         if ((s.flags & 3) === 0) continue
         const isPerson = (s.flags & 24) !== 0 || !!(scene.person?.(s.a) || (s.b !== 0 && scene.person?.(s.b)))
+        const bumped = through.includes(s) && brokeThrough(s, now)
         const felt = !isPerson && scene.crashFelt?.() !== false, hard = felt ? heardOf(s) : s.speed
         if (hard < (isPerson ? 22 : 16)) continue
         const pair = Math.min(s.a, s.b) * 0x4000000 + Math.max(s.a, s.b)
@@ -701,7 +770,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
           // A person bumping into a car or wall gets a soft, muted body thud — never a ringing steel bell.
           const pf = Math.min(0.65, ((s.speed - 18) / 70) ** 0.85) * (0.9 + 0.2 * Math.random())
           voice.play(WORLD.bodyBump, { at: s.at, force: pf, size: 0.92 + 0.16 * Math.random(), reach: 8, travels: false })
-          if (s.speed > 45) voice.play(WORLD.carBump, { at: s.at, force: Math.min(0.55, (s.speed - 40) / 90), size: 0.95, reach: 12, travels: false })
+          if (s.speed > 45 && !bumped) voice.play(WORLD.carBump, { at: s.at, force: Math.min(0.55, (s.speed - 40) / 90), size: 0.95, reach: 12, travels: false })
           count.blows++
           continue
         }
@@ -768,6 +837,11 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (!things && scene.seam) try { const s = scene.seam(); things = played(voice, s.things, s.hud, s.input); radio.attachHud(s.hud) } catch { /* the page has not made them yet */ }
       things?.frame(eye)
       clock += dt
+      // The clips of what a runner breaks are not among those fetched at the start: fetched here, the first wall is heard too.
+      if (!breaksWarm && voice.running && voice.ai?.hasCue('break_plaster') && scene.breaksHeard?.()) {
+        breaksWarm = true
+        voice.ai.warmup(['break_plaster', 'break_wood', 'break_glass', 'break_brick', 'break_concrete', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom'])
+      }
       const waiting = scene.entered?.() === false
       if (waiting !== shut) { shut = waiting; if (shut) environment.quiet() }
       if (shut) {

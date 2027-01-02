@@ -31,6 +31,8 @@ export interface Play {
   pitch?: number
   /** Seconds held, for what is held. */
   dur?: number
+  /** Seconds at the end of a recording (`dur`, or its own end if that comes first) over which it dies away, evenly in dB. Left out, what `dur` cuts is let go in 0.04. */
+  fade?: number
   /** Seconds from now. */
   after?: number
   /** Or the moment itself, on the context's clock (music keeps time by it). */
@@ -469,6 +471,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
         size: how.size ?? 1,
         force: how.force ?? 0.7,
         dur: how.dur,
+        fade: how.fade,
         pitch: how.pitch,
         basePitch: patch.pitch,
       })) {

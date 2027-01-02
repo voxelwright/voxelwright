@@ -528,8 +528,9 @@ export function panelCrumbColour(colour: readonly [number,number,number], localH
 
 export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
-  /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
-  burst(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number], edge: number, lasts?: number, fast?: number, shard?: boolean | 'splinter'): void
+  /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws;
+   * `along` a speed (cells a second) they all have besides, for what was hit from one side (#2969). */
+  burst(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number], edge: number, lasts?: number, fast?: number, shard?: boolean | 'splinter', along?: readonly [number, number, number]): void
   /**
    * Small bits released by the core. Wood and foliage break into matte slivers. Water is no bits at all: the core
    * tells quenched fire's steam as dust of kind WATER (#414), and it goes to `steam` instead of falling as cubes.
@@ -1098,7 +1099,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         this.burst(at, 1.6, n * 0.3, [pale, pale * 0.95, pale * 0.87], 0.3, 2.5, 0.8, 'splinter')
       }
     },
-    burst(at, radius, count, colour, size, lasts = 2.5, fast = 1, shard = false) {
+    burst(at, radius, count, colour, size, lasts = 2.5, fast = 1, shard = false, along) {
       const n = Math.min(Math.max(0, Math.round(count)), 1024)
       const kind = shard === 'splinter' ? KIND_SPLINTER : shard ? KIND_SHARD : KIND_BLOCK
       const flags = FLAG_DEPTH_COLLIDE
@@ -1116,7 +1117,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         const shade = 0.75 + Math.random() * 0.4
         emitParticle(
           at[0] + dx * radius, at[1] + dy * radius, at[2] + dz * radius,
-          dx * speed, dy * speed + (20 + Math.random() * 30) * fast, dz * speed,
+          dx * speed + (along?.[0] ?? 0), dy * speed + (20 + Math.random() * 30) * fast + (along?.[1] ?? 0), dz * speed + (along?.[2] ?? 0),
           l, edge,
           colour[0] * shade, colour[1] * shade, colour[2] * shade,
           spinVal, kind, flags, under,

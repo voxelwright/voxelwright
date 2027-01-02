@@ -8,14 +8,16 @@
 // What they cannot say: whether any of it sounds like the thing, or is pleasant. That takes ears.
 //
 //   node test/sound.mjs [--out dir]    with --out, a WAV and a picture of each sound are kept there
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CEILING, NOTE, SET, Synth } from '../page/sound/dsp.ts'
 import { compile, patch, sounds } from '../page/sound/patch.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from '../page/sound/kinds.ts'
-import { worldHushControl } from '../page/sound/sound.ts'
+import { sound, worldHushControl } from '../page/sound/sound.ts'
 import { hearing } from '../page/sound/world.ts'
+import { createAiAudio } from '../page/sound/ai.ts'
 import { preflightRecordedOverlay, requiredRecordedOverlayCues, resolveOverlayDir } from '../sound/packs/overlay.ts'
 import * as ears from './ears.mjs'
 import { arg } from './kit.mjs'
@@ -131,6 +133,155 @@ console.log('Vehicle and body bumps do not ring like a bell')
   played.length = 0
   h.told({ ...empty, struck: [{ a: 50, b: 60, at: [0, 0, 0], speed: 80, push: 5000, kindA: 12, kindB: 12, flags: 7, took: [80, 80], way: [-1, 0, 0] }] }, new Map())
   check(played.some((x) => x.p === WORLD.carBump) && played.some((x) => x.p === WORLD.carCrunch) && played.some((x) => x.p === BREAK.glass) && !played.some((x) => x.p === HIT.steel || x.p === BREAK.steel), 'a high-speed car crash layers carBump, carCrunch and glass shatter without ringing steel')
+}
+
+console.log('What a powered runner breaks is heard as what it is made of (#2969)')
+{
+  // The rows the core told on one saved run through a house, in three live takes alike: ms, kindB, speed, push.
+  const PLASTER = MATERIALS.indexOf('plaster'), WOOD = MATERIALS.indexOf('wood'), GLASS = MATERIALS.indexOf('glass'), STEEL = MATERIALS.indexOf('steel')
+  const blow = (kindB, speed, push, more = {}) => ({ a: 10, b: 0, at: [5, 10, -5], speed, push, kindA: STEEL, kindB, flags: 13, took: [0, 0], way: [0, 0, 1], ...more })
+  const pane = { kind: GLASS, at: [7, 10, -5], amount: 12 }
+  const run = [[1234, blow(PLASTER, 46.5, 1785)], [1250, blow(WOOD, 24.8, 568)], [4202, blow(PLASTER, 36.9, 1063)], [4832, blow(WOOD, 12.9, 120)], [5687, blow(WOOD, 30.1, 689), pane], [6185, blow(STEEL, 30, 800, { b: 11, flags: 11 })]]
+  const empty = { edits: [], born: [], gone: [], dust: [], moves: [], broke: [], bursts: [], fire: [], flow: [], live: [], figures: [], struck: [] }
+  const names = new Map([...Object.entries(WORLD).map(([k, p]) => [p, k]), ...Object.entries(HIT).map(([k, p]) => [p, `hit ${k}`]), ...['glass', 'brick', 'concrete', 'rock', 'wood', 'plaster', 'steel', 'earth', 'leaves'].map((k) => [BREAK[k], `break ${k}`])])
+  /** What each telling plays, with the clock and chance held still. */
+  const heard = (rows, scene = {}, more = {}, after) => {
+    const clock = performance.now, chance = Math.random
+    let t = 0, out = []
+    const all = []
+    performance.now = () => 1e6 + t
+    Math.random = () => 0.5
+    try {
+      const voice = { context: { currentTime: 0 }, play(p, how) { out.push({ name: names.get(p), ...how }); return true }, set() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 2 }), listen() {}, flush() {}, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {}, running: true, told: null, spent: 0, out: null, ...more }
+      const h = hearing(voice, { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, person: (id) => id === 10, ...scene }, { music: false })
+      for (const [ms, s, dust] of rows) { t = ms; out = []; h.told({ ...empty, struck: s ? [s] : [], dust: dust ? [dust].flat() : [] }, new Map()); all.push(out) }
+      after?.(h)
+    } finally { performance.now = clock; Math.random = chance }
+    return all
+  }
+  const on = { breaksHeard: () => true }, said = (all) => all.map((one) => one.map((p) => p.name).join(' + ') || 'nothing').join(' | ')
+  const broken = (all) => all.map((one) => one.filter((p) => p.name.startsWith('break ')))
+  const today = heard(run), off = heard(run, { breaksHeard: () => false }), now = heard(run, on), own = broken(now).map((one) => one.find((p) => p.name !== 'break glass'))
+  // Today's sounds, written out: names, and how hard.
+  const bump = (v) => Math.min(0.65, ((v - 18) / 70) ** 0.85), is = (p, name, force) => p?.name === name && Math.abs(p.force - force) < 1e-9
+  check(said(today) === 'bodyBump + carBump | nothing | bodyBump | nothing | break glass + bodyBump | bodyBump' && is(today[0][0], 'bodyBump', bump(46.5)) && is(today[0][1], 'carBump', 6.5 / 90) && is(today[2][0], 'bodyBump', bump(36.9)) && is(today[4][0], 'break glass', 0.72) && is(today[4][1], 'bodyBump', bump(30.1)) && is(today[5][0], 'bodyBump', bump(30)), `left out, it is as it was: ${said(today)}`)
+  check(JSON.stringify(off) === JSON.stringify(today), 'and switched off it is the same, sound for sound')
+  check(own.slice(0, 5).map((p) => p?.name).join() === 'break plaster,break wood,break plaster,break wood,break wood' && own.slice(0, 5).every((p) => p.at[0] === 5 && p.at[2] === -5), `each of the five is heard breaking as its own stuff, where it broke: ${said(now)}`)
+  check(own.slice(0, 5).every(Boolean) && own[0].force > own[2].force && own[4].force > own[1].force && own[1].force > own[3].force && own[3].force > 0.4, `the back wall breaks harder than the partition, the shopfront than the boards, and the table least and not lost (${own.slice(0, 5).map((p) => p?.force.toFixed(2)).join(', ')})`)
+  const weight = (all) => all.map((one) => one.find((p) => p.name === 'boom')), heavy = weight(now)
+  check(heavy[0]?.force > 1.5 * heavy[2]?.force && heavy[2].force > 0.2 && [1, 3, 4, 5].every((i) => !heavy[i]), `a wall has a low layer under it, far more the back wall than the partition, and wood, the table and the car have none (${heavy.map((p) => p?.force.toFixed(2) ?? '-').join(', ')})`)
+  check(heavy.filter(Boolean).length === 2 && !now.flat().some((p) => p.name === 'crack'), 'and with it no crack of a blast')
+  // How that layer goes: the real sample player's own gain over the recording's level under 120 Hz, kept here in steps
+  // of 25 ms (dBFS RMS) for each take, since Node does not decode an MP3. Another recording asks for new numbers.
+  const TAKES = {
+    'sfx/world_boom_0.mp3': { sha: '4bf82f439d182e72', low: [-14, -9, -6, -13, -22, -16, -14, -15, -11, -14, -17, -17, -16, -16, -17, -16, -15, -21, -20, -24, -24, -30, -21, -20, -20, -23, -29, -28] },
+    'sfx/world_boom_1.mp3': { sha: '185290856aafb90a', low: [-11, -20, -13, -14, -12, -12, -10, -10, -10, -11, -12, -9, -14, -12, -8, -13, -10, -14, -12, -19, -15, -13, -14, -12, -17, -12, -12, -13] },
+  }
+  const page = new URL('../page/sound/ai/', import.meta.url), boom = JSON.parse(readFileSync(new URL('manifest.json', page), 'utf8')).sfx.world_boom
+  check(boom.files.length === 2 && boom.files.every((f) => createHash('sha256').update(readFileSync(new URL(f, page))).digest('hex').startsWith(TAKES[f]?.sha ?? '-')), 'the boom’s recordings are the two measured here')
+  /** A page's audio context that plays nothing and keeps what was asked of it, with recordings of `seconds`, for `use`. */
+  const onPage = async (file, seconds, use) => {
+    const param = () => ({ value: 1, events: [], setValueAtTime(v, t) { this.events.push({ v, t }) }, linearRampToValueAtTime(v, t) { this.events.push({ v, t, ramp: 'line' }) }, exponentialRampToValueAtTime(v, t) { this.events.push({ v, t, ramp: 'dB' }) }, setTargetAtTime() {}, cancelScheduledValues() { this.events.length = 0 } })
+    const made = { gains: [], sources: [] }, node = () => ({ connect() {}, disconnect() {}, gain: param(), pan: param(), frequency: param(), Q: param() })
+    const context = { state: 'running', sampleRate: 48000, currentTime: 0, destination: node(), addEventListener() {}, removeEventListener() {}, createGain() { const n = node(); made.gains.push(n); return n }, createBiquadFilter: node, createStereoPanner: node, createWaveShaper: node, audioWorklet: { addModule: async () => {} }, resume: async () => {}, createDynamicsCompressor: () => ({ ...node(), threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }), createBufferSource() { const n = { ...node(), playbackRate: param(), start() {}, stop() {} }; made.sources.push(n); return n }, decodeAudioData: async () => ({ duration: seconds, length: Math.round(seconds * 44100), numberOfChannels: 2, sampleRate: 44100 }) }
+    const get = globalThis.fetch
+    globalThis.fetch = async (url) => String(url).endsWith('manifest.json')
+      ? { ok: true, status: 200, json: async () => ({ version: 1, music: {}, radio: {}, beds: {}, sfx: { world_boom: { ...boom, files: [file] } } }) }
+      : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) }
+    try { return await use(context, made) } finally { globalThis.fetch = get }
+  }
+  /** One sound through the sample player: what its gain is told to do, and its speed. */
+  const asked = (how, file = boom.files[0], seconds = 2.2) => onPage(file, seconds, async (context, made) => {
+    const player = createAiAudio(context, { manifestUrl: 'http://here/manifest.json', initialMode: 'ai' })
+    await player.ready
+    let played = false
+    for (let i = 0; i < 100 && !played; i++) { played = player.playSfx('world_boom', { gain: 0.88, pan: 0, lp: 0, when: 0, bus: 0, size: 1, force: 1, ...how }); if (!played) await new Promise((done) => setTimeout(done, 1)) }
+    const rate = made.sources.at(-1).playbackRate.value
+    return { played, rate, ends: seconds / rate, events: made.gains.map((g) => g.gain.events).find((e) => e.length) ?? [] }
+  })
+  const through = async ({ size, force, dur, fade }, file) => {
+    const { rate, events: [from, to] } = await asked({ size, force, dur, fade }, file)
+    return { rate, gain: (t) => { const k = Math.min(1, Math.max(0, (t - from.t) / (to.t - from.t))); return to.ramp === 'dB' ? from.v * (to.v / from.v) ** k : from.v + (to.v - from.v) * k } }
+  }
+  for (const [i, what] of [[0, 'back wall'], [2, 'partition']]) for (const file of boom.files) {
+    const { rate, gain } = await through(heavy[i], file), fine = 200
+    const steps = Array.from({ length: 9 }, (_, n) => { let e = 0; for (let k = 0; k < fine; k++) { const t = (n + (k + 0.5) / fine) * 0.05; e += gain(t) ** 2 * 10 ** ((TAKES[file].low[Math.floor((t * rate) / 0.025)] ?? -99) / 10) } return 10 * Math.log10(e / fine + 1e-12) })
+    const top = Math.max(...steps), at = steps.indexOf(top)
+    let steep = 0
+    for (let n = at + 1; n < steps.length && steps[n - 1] > top - 25; n++) steep = Math.max(steep, steps[n - 1] - steps[n])
+    check(at < 2 && top - steps[5] >= 10 && steep <= 15, `the ${what}'s low layer hits and falls away, never swells and is cut (${file.slice(4, -4)}, 50 ms steps: ${steps.map((v) => v.toFixed(0)).join(', ')} dB; loudest in step ${at + 1}, ${(top - steps[5]).toFixed(0)} dB down at 0.25 s, at most ${steep.toFixed(0)} in a step)`)
+  }
+  const near = (a, b) => Math.abs(a - b) < 1e-9
+  const short = await asked({ dur: 1.1, fade: 1.1 }, boom.files[0], 0.5), [s0, s1] = short.events
+  check(short.played && s0?.t === 0 && s1?.ramp === 'dB' && near(s1.t, short.ends) && s1.v < s0.v, `a recording shorter than its \`dur\` fades to its own end (${s1?.t.toFixed(2) ?? 'not at all'} s of ${short.ends.toFixed(2)})`)
+  const faint = await asked({ gain: 0.002, force: 0.02, dur: 1.1, fade: 1.1 }), none = await asked({ gain: 0, dur: 1.1, fade: 1.1 })
+  check(faint.played && none.played && !faint.events.length && !none.events.length, 'what is already as quiet as the end of the fade, or silent, is not ramped up to it')
+  const cut = await asked({ dur: 0.2 }), whole = await asked({ dur: 3 }), plain = await asked({})
+  check(cut.events.length === 2 && near(cut.events[0].t, 0.16) && near(cut.events[1].t, 0.2) && cut.events[1].ramp === 'line' && !whole.events.length && !plain.events.length, 'with no fade asked for, what `dur` cuts is let go in 0.04 s, straight, and the rest is left alone')
+  // The page's voice, with the sample player's door watched.
+  const handed = await onPage(boom.files[0], 2.2, async (context) => {
+    const mine = { AudioContext: class { constructor() { return context } }, AudioWorkletNode: class { constructor() { return { connect() {}, disconnect() {}, port: { postMessage() {}, onmessage: null } } } }, addEventListener() {}, removeEventListener() {} }
+    const was = Object.keys(mine).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])
+    for (const [k, v] of Object.entries(mine)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+    try {
+      const voice = await sound({ aiManifestUrl: 'http://here/manifest.json', aiMode: 'ai', persistVolumes: false }), got = []
+      await voice.ai.ready
+      voice.ai.playSfx = (cue, o) => { got.push({ cue, ...o }); return true }
+      voice.play(WORLD.boom, { dur: 1.1, fade: 0.7, sampleOnly: true })
+      voice.play(WORLD.boom, { dur: 1.1, sampleOnly: true })
+      return got
+    } finally { for (const [k, d] of was) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k] } }
+  })
+  check(handed.length === 2 && handed[0].cue === 'world_boom' && handed[0].dur === 1.1 && handed[0].fade === 0.7 && handed[1].fade === undefined, 'the page’s voice hands a fade on to the sample player, and none where none was asked')
+  const alone = (kindB) => weight(heard([[0, blow(kindB, 46.5, 1785)]], on))[0]
+  check(alone(MATERIALS.indexOf('brick')) && alone(MATERIALS.indexOf('concrete')) && !alone(GLASS) && !alone(WOOD) && !alone(STEEL), 'brick and concrete have it too; glass, wood and steel do not, however hard')
+  check(own[0]?.size > own[2]?.size && own[2]?.size > own[3]?.size, 'and the harder it was, the bigger it sounds')
+  check(now.every((one, i) => today[i].every((p) => p.name === 'break glass' || one.some((q) => JSON.stringify(q) === JSON.stringify(p)))), 'the thud of the body stays under it, as it was')
+  check(JSON.stringify(now[5]) === JSON.stringify(today[5]), 'the parked car they end on, which broke nothing, is heard as it was')
+  check(broken(now)[4].filter((p) => p.name === 'break glass').length === 1, 'the shopfront’s glass is heard once, as its dust, over the wood')
+  const count = (rows, name) => heard(rows, on).flat().filter((p) => p.name === name).length
+  check(count([[0, blow(GLASS, 30, 400), pane]], 'break glass') === 1 && count([[0, null, pane], [16, blow(GLASS, 30, 400)]], 'break glass') === 1 && count([[0, blow(GLASS, 30, 400)], [16, null, pane]], 'break glass') === 1 && count([[0, blow(GLASS, 30, 400)]], 'break glass') === 1, 'a pane they ran through is heard once, whether its dust is told with it, before it, after it or not at all')
+  // A whole front torn open is told as a row for each of its plates (the saved cafe run has five of glass at once).
+  const front = (scene, more = []) => {
+    const panes = [18, 27, 18, 30, 6].map((amount, i) => ({ ...pane, at: [3 + i, 10 + i, -5], amount }))
+    return heard([[0, blow(WOOD, 30.1, 689), [...panes, ...more]]], scene).flat().filter((p) => p.name === 'break glass').map((p) => p.force)
+  }
+  check(front({}).length === 3 && Math.max(...front({})) === 1, 'the five panes of a torn front are three crashes of glass with it off, as ever')
+  check(front(on).length === 1 && front(on)[0] <= 0.6 && front(on, [{ ...pane, at: [205, 10, -5] }]).length === 2, `and one with it on, no louder than the frame it breaks with (${front(on).join(', ')}); a window going elsewhere is its own`)
+  // The farthest a tear reaches: beside the runner and up, where a big front's corner panes are, each 20 to 30 cells from the chest.
+  const corners = [[16, 27, -5], [-6, 27, -5], [22, 30, -5], [-12, 33, -5]].map((at) => ({ ...pane, at, amount: 30 }))
+  const wide = (kindB, speed, push, scene = on) => heard([[0, blow(kindB, speed, push), corners]], scene).flat().filter((p) => p.name === 'break glass').map((p) => p.force)
+  check(wide(WOOD, 60, 689).length === 1 && wide(WOOD, 60, 689)[0] <= 0.6 && wide(GLASS, 60, 400).length === 1 && wide(WOOD, 60, 689, {}).length === 3, `the panes high up and at the corners of a front are of the same one crash (${wide(WOOD, 60, 689).join(', ')}), and still three with it off`)
+  // At a sprint the body's own thud is a low bump too: there is one of them under a break, whoever's it is.
+  const bumps = (kindB, speed, push, more = {}, dust) => heard([[0, blow(kindB, speed, push, more), dust]], on).flat().filter((p) => p.name === 'carBump').length
+  check([50, 60, 70].every((v) => bumps(WOOD, v, 689) === 1 && bumps(GLASS, v, 400) === 1 && bumps(GLASS, v, 400, {}, pane) === 1 && bumps(PLASTER, v, 1785) === 1 && bumps(WOOD, v, 20) === 1), `at a sprint one low bump is heard under what breaks, not two (wood ${bumps(WOOD, 60, 689)}, glass ${bumps(GLASS, 60, 400)}, a wall ${bumps(PLASTER, 60, 1785)}, a thin board ${bumps(WOOD, 60, 20)})`)
+  check(count([[0, blow(WOOD, 20, 689)], [16, blow(WOOD, 70, 689)]], 'carBump') === 1, 'nor two when the same break is told again harder')
+  const far = { ...pane, at: [205, 10, -5] }, gone = blow(GLASS, 30, 400)
+  check(count([[0, gone, far]], 'break glass') === 2 && count([[0, null, far], [16, gone]], 'break glass') === 2 && count([[0, gone], [16, null, far]], 'break glass') === 2, 'and a window breaking 20 m off at that moment is heard as well')
+  const on2 = (a, b) => count([[0, blow(PLASTER, 40, 1000)], [b, blow(PLASTER, 40, 1000, { at: [5, 10, -5 - a] })]], 'break plaster')
+  check(on2(18, 100) === 2 && on2(10, 100) === 1 && count([[0, blow(WOOD, 20, 300)], [60, blow(WOOD, 20, 300, { at: [5, 10, -20] })]], 'break wood') === 2, 'another wall or table 1.5 to 2 m further on is heard, 0.1 s after the first; the same one, told again a little on, is not')
+  check(count([[0, blow(PLASTER, 20, 300)], [16, blow(PLASTER, 46, 1800)]], 'break plaster') === 1, 'one wall told twice at one spot is heard once, though it is told harder the second time')
+  check(broken(now).slice(0, 5).every((one) => one.filter((p) => p.name !== 'break glass').length === 1), 'and on the saved run each of the five is still heard once')
+  const still = (s) => JSON.stringify(heard([[0, s]], on)) === JSON.stringify(heard([[0, s]]))
+  check(still(blow(PLASTER, 40, 0)) && still(blow(PLASTER, 40, -900)) && count([[0, blow(PLASTER, 40, 0)], [16, blow(PLASTER, 40, 1000)]], 'break plaster') === 1, 'a push of nothing, or less, breaks nothing and hides nothing after it')
+  const crowd = Array.from({ length: 300 }, (_, i) => blow(PLASTER, 40, 1000, { a: 100 + i })).flatMap((s, i) => [[i * 0.1, s], [i * 0.1, s]])
+  check(count(crowd, 'break plaster') === 300, `however many have broken something, each one's last is remembered (${count(crowd, 'break plaster')} breaks of 300, each told twice)`)
+  check(still(blow(PLASTER, 60, 1500, { way: [0, 1, 0] })) && still(blow(PLASTER, 40, 1000, { flags: 14 })) && count([[0, blow(PLASTER, 40, 1000, { way: [0.8, 0.6, 0] })]], 'break plaster') === 1, 'a roof that gives under someone landing on it is no wall they ran through, nor is anything not told of the runner')
+  const many = Array.from({ length: 13 }, (_, i) => [i * 16, blow(PLASTER, 40, 1000)])
+  check(count(many, 'break plaster') === 1 && count([...many, [400, blow(PLASTER, 40, 1000)]], 'break plaster') === 2, 'the same stuff told at every step for 0.2 s is one break, and another once it is over')
+  check(!heard([[0, blow(PLASTER, 40, 1000, { flags: 9 })], [500, blow(STEEL, 40, 1000, { b: 20, flags: 15 })], [1000, blow(PLASTER, 60, 9000, { flags: 5, a: 30 })]], on).some((one, i) => JSON.stringify(one) !== JSON.stringify(heard([[0, blow(PLASTER, 40, 1000, { flags: 9 })], [500, blow(STEEL, 40, 1000, { b: 20, flags: 15 })], [1000, blow(PLASTER, 60, 9000, { flags: 5, a: 30 })]])[i])), 'a wall that held, two that met and a car through a wall are heard as they were')
+  // Recordings only, and fetched before the first wall: what is not loaded yet is quiet, never the synthesiser.
+  const manifest = JSON.parse(readFileSync(new URL('../page/sound/ai/manifest.json', import.meta.url), 'utf8'))
+  const added = now.flatMap((one, i) => one.filter((q) => q.name !== 'break glass' && !today[i].some((p) => JSON.stringify(p) === JSON.stringify(q))))
+  check(added.length >= 5 && added.every((p) => p.sampleOnly === true), `what it adds is recordings only (${added.length} sounds)`)
+  const fetched = []
+  const ai = { hasCue: () => true, warmup: (cues) => fetched.push(cues), setAmbience() {} }, frames = (h) => { h.frame([0, 0, 0], 0, 0.016); h.frame([0, 0, 0], 0, 0.016) }
+  heard([], on, { ai }, frames)
+  const wants = ['break_plaster', 'break_wood', 'break_glass', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom']
+  check(fetched.length === 1 && wants.every((c) => fetched[0].includes(c)) && fetched[0].every((c) => manifest.sfx[c]?.files.length), `their recordings are there and are fetched once, ahead of the first wall (${fetched[0]?.join(', ')})`)
+  fetched.length = 0
+  heard([], {}, { ai }, frames)
+  check(fetched.length === 0, 'and not fetched where it is off')
 }
 
 console.log('In tune, and on time')

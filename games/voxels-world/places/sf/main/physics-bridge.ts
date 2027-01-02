@@ -1233,7 +1233,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {
-        emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell)
+        emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell, told.struck, mover.localStrike?.rupture ?? false)
       }
       setBodies(woken ? Math.max(answer.bodies, 1) : answer.bodies)
       burning = answer.burning
