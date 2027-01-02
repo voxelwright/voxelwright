@@ -1052,7 +1052,9 @@ export function nextTurn(points: ArrayLike<number>, cum: ArrayLike<number>, alon
     // Before the vertex: the route's last `windowM`, but the part of it inside the route's first `windowM` is the heading.
     const lead = steered ? Math.max(0, Math.min(s, windowM) - Math.max(0, s - windowM)) : 0
     const [ax, az] = at(steered ? Math.max(s - windowM, Math.min(s, windowM)) : s - windowM)
-    const ux = bx - ax + hx * lead, uz = bz - az + hz * lead, vx = cx - bx, vz = cz - bz
+    // (The two against each other, the car facing away from its route, would leave nothing or a stray sideways bit: the longer one counts.)
+    const rx = bx - ax, rz = bz - az, against = rx * hx + rz * hz < 0, road = !against || Math.hypot(rx, rz) >= lead, car = !against || !road
+    const ux = (road ? rx : 0) + (car ? hx * lead : 0), uz = (road ? rz : 0) + (car ? hz * lead : 0), vx = cx - bx, vz = cz - bz
     const lu = Math.hypot(ux, uz), lv = Math.hypot(vx, vz)
     if (lu < 1e-3 || lv < 1e-3) continue
     const cos = (ux * vx + uz * vz) / (lu * lv)

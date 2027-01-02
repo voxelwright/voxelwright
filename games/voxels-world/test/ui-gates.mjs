@@ -1150,12 +1150,18 @@ check('the next turn with the car\'s heading: ordinary turns, U-turns and the la
     const want = turnOf(r, along), got = turnOf(r, along, 0)
     assert.deepEqual(got, want, `route ${r.join(',')} at ${along} m`)
   }
-  assert.deepEqual(turnOf([0, 0, 0, -100, 100, -100, 100, -112], 0, 0), { dir: 'right', inM: 100 }, 'the last turn, 12 m before the destination')
+  assert.deepEqual(turnOf([0, 0, 0, -100, 100, -100, 100, -112], 120, 0), { dir: 'left', inM: 80 }, 'the last turn, 12 m before the destination')
   assert.equal(nextTurn(Float32Array.from([0, 0, 0, -100, 100, -100]), Float32Array.from([0, 100, 200]), 150, undefined, undefined, undefined, 0), null, 'a turn behind is not next')
   assert.equal(turnOf([0, 0, 0, -100, 100, -100], 0, Number.NaN)?.dir, 'right', 'no usable heading: the route alone')
 })
 check('the next turn with the car\'s heading: a car facing against the road near its first node is told to turn around', () => {
   assert.equal(turnOf([0, 0, -3, -6, 0, -12, 0, -60], 0, Math.PI)?.dir, 'uturn')
+  // Farther than half of the fade from the start the road counts, whichever way they face: no turn is lost, and none made up on a straight road.
+  for (const off of [-0.3, -0.1, -0.05, 0, 0.05, 0.1, 0.3]) {
+    assert.deepEqual(turnOf([0, 0, 0, -15.5, 100, -15.5, 100, -115], 0, Math.PI + off), { dir: 'right', inM: 15.5 }, `a real turn 15.5 m on, facing away, ${off} off`)
+    assert.equal(turnOf([0, 0, 0, -15.5, 0, -100], 0, Math.PI + off), null, `a straight road, facing away, ${off} off`)
+    assert.equal(turnOf([0, 0, 0, -12, 0, -100], 0, Math.PI + off)?.dir, 'uturn', `nearer, they are told to turn around, ${off} off`)
+  }
 })
 check('the next turn with the car\'s heading: a recalculated first piece on the cross street is not a turn (#3303)', () => {
   // Union St runs along -x (west), Grant Ave along z at x = 0. A route recomputed for a car a few metres to either side of Union's
