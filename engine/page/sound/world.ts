@@ -102,6 +102,15 @@ interface Pane { at: [number, number, number]; t: number }
 const within = (a: readonly [number, number, number], b: readonly [number, number, number], cells: number) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= cells
 /** What walls are made of: broken by someone on foot, these have weight. */
 const WALLS: ReadonlySet<string> = new Set(['plaster', 'brick', 'concrete'])
+/**
+ * What comes down after a wall is hit (#2969): broken stone, then bigger lumps of it, each so many seconds after the hit, as
+ * hard and as big. The recordings of plaster and brick breaking are over in 0.1 s, and the torn pieces land from about 0.5 s on.
+ * Levels and times by measurement against the music (`test/sound.mjs`).
+ */
+const RUBBLE = [
+  { patch: BREAK.rock, after: 0.05, force: 0.68, size: 2.5 },
+  { patch: BREAK.concrete, after: 0.24, force: 0.68, size: 5 },
+] as const
 /** Acoustic powertrain class for driven vehicles (routes distinct beds, foley, and horns). */
 export type VehiclePowertrain = 'combustion' | 'electric' | 'scooter'
 /** Lifelike exterior & stuck-in-traffic sound events emitted by autonomous Waymo/PayMo robotaxis. */
@@ -218,6 +227,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     // as for any loud hit (`ai.ts`), and nothing else a blast does is done.
     if (wall) voice.play(WORLD.boom, { ...how, force: 0.66 * force ** 4, size: 1.3, dur: 1.1, fade: 1.1 })
     voice.play(broken, { ...how, force: own, size: 0.8 + 0.7 * force })
+    // What the wall was made of comes down behind the hit and runs on into the landings of its pieces.
+    if (wall) for (const r of RUBBLE) voice.play(r.patch, { ...how, after: r.after, force: r.force * force, size: r.size * force })
     // The recordings of wood breaking are thin and up to 7 dB under the others: the knock on it gives it its body.
     if (mat === 'wood') voice.play(HIT.wood, { ...how, force: own, size: 0.9 + 0.5 * force })
     // Anything else met at a run is felt as a low thud under it; what gives as easily as a table is not.
@@ -840,7 +851,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       // The clips of what a runner breaks are not among those fetched at the start: fetched here, the first wall is heard too.
       if (!breaksWarm && voice.running && voice.ai?.hasCue('break_plaster') && scene.breaksHeard?.()) {
         breaksWarm = true
-        voice.ai.warmup(['break_plaster', 'break_wood', 'break_glass', 'break_brick', 'break_concrete', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom'])
+        voice.ai.warmup(['break_plaster', 'break_wood', 'break_glass', 'break_brick', 'break_concrete', 'break_rock', 'break_leaves', 'hit_wood', 'world_car_bump', 'world_car_crunch', 'world_boom'])
       }
       const waiting = scene.entered?.() === false
       if (waiting !== shut) { shut = waiting; if (shut) environment.quiet() }
