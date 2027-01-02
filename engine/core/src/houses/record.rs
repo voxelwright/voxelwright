@@ -10,6 +10,7 @@
 //!         u32 seed   i16 × 4 × 9 the ground along each side, cm over the foot
 //! ```
 //! Sides are front, left, right, back; their heights run with `a` (front and back) or `o` (left and right).
+//! A home told as two storeys under an eave of 9 m is read as three (`Site::count_the_missed_storey`).
 
 use super::form::{self, FarWall, Form};
 use super::heads::Roofs;
@@ -37,6 +38,10 @@ pub const DETAIL_DARK_BASE: u8 = 1 << 7;
 /// San Francisco has ~184,000 building outlines; 524,288 gives ample headroom while bounding wire allocations.
 pub const MAX_HOUSES: usize = 524_288;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
+/// From the street up to the eave, quarter cells: 9.0 m, where a home over garages or a lobby has three storeys. Of 299 of
+/// them in San Francisco with an eave 9 to 11 m over the street, OpenStreetMap's mappers counted three or more in 282
+/// (#3295). Raised Victorians, shops and offices do reach it with two.
+const THREE_STOREY_HOME_EAVE: f32 = 360.0;
 /// Byte width of one legacy `HSX1` extension record (8 bytes/house, decoded cleanly for backward compatibility).
 pub const HSX1_BYTES: usize = 8;
 /// Byte width of one enlarged `HSX2` extension record (16 bytes/house, aligned 1:1 with `HSE1`).
@@ -829,6 +834,52 @@ impl Site {
         }
     }
 
+    /// Whether its front is one that the bake gives to homes. The use itself is not in the record. Of the baked city's garage
+    /// fronts 0.4 % are of shops and offices, of its lobbies with bays over the street 0.5 %, and of those with grouped
+    /// windows under a cornice none.
+    fn is_home_by_its_front(&self) -> bool {
+        match self.house_trade() {
+            HouseTrade::Garages => true,
+            HouseTrade::Lobby => match self.bay_override() {
+                BayOverride::Canted | BayOverride::Square => true,
+                BayOverride::StyleDefault | BayOverride::None => {
+                    self.roof_override() == RoofOverride::Cornice && self.window_override() == WindowOverride::Grouped
+                }
+            },
+            HouseTrade::Grocery | HouseTrade::Cafe | HouseTrade::Stoop => false,
+        }
+    }
+
+    /// Counts the storey that the city's records missed (#3295). The bake took half the fall of the whole lot off the eave
+    /// to guess how high it stands over the street. Where the hill climbs behind the house that is wrong: homes of 9 m were
+    /// told as two storeys, and both were stretched up to the eave.
+    ///
+    /// The third goes in only where three fit under the measured eave, so the roof never rises over it. What stays as it
+    /// was told: a shop, an office and a raised stoop, whose two storeys can be this tall; a gable, whose measured eave may
+    /// be its ridge; a wing, which has the storeys of the building it belongs to; and a private house, whose plan is for two.
+    fn count_the_missed_storey(&mut self) {
+        use super::common::{MIN_GROUND_H, MIN_UPPER_Q, STOOP_RISE};
+        let Some(eave) = self.eave_q() else { return };
+        let plain = matches!(
+            self.house_style(),
+            HouseStyle::Edwardian | HouseStyle::StuccoApartment | HouseStyle::VictorianFlat | HouseStyle::ModernFlat
+        ) && self.form.is_none();
+        let gabled = matches!(self.extras.roof_kind(), RoofExtra::GablePeak | RoofExtra::Mansard);
+        let wing = self.extras.wing_seams != 0 || self.extras.has(ORN_SECONDARY_WING);
+        if self.floors != 1 || !plain || gabled || wing || self.extras.single_home || !self.is_home_by_its_front() {
+            return;
+        }
+        let mut front = self.ground[FRONT];
+        front.sort_unstable();
+        let street = f32::from(front[KNOTS / 2]) * 0.4;
+        let highest = f32::from(front[KNOTS - 1]) * 0.4;
+        let entry = if self.extras.ground_pattern_kind() == GroundPattern::GarageStoop { STOOP_RISE } else { 4 };
+        let three = f32::from(entry + MIN_GROUND_H + 2 * MIN_UPPER_Q);
+        if f32::from(eave) - street >= THREE_STOREY_HOME_EAVE && f32::from(eave) - highest >= three {
+            self.floors = 2;
+        }
+    }
+
     #[inline]
     pub const fn bay_override(&self) -> BayOverride {
         BayOverride::from_bits(self.detail_flags >> DETAIL_BAY_SHIFT)
@@ -999,6 +1050,7 @@ impl Site {
             _ => return None,
         };
         site.form = form.map(Arc::new);
+        site.count_the_missed_storey();
         Some(site)
     }
 
@@ -1642,6 +1694,7 @@ pub fn attach(sites: &mut [Site], extras: Option<Vec<HouseExtras>>, forms: Optio
     for (i, form) in forms.into_iter().flatten() {
         sites.get_mut(i)?.form = Some(Arc::new(form));
     }
+    sites.iter_mut().for_each(Site::count_the_missed_storey);
     sites.iter().all(Site::planned).then_some(())
 }
 
@@ -2140,6 +2193,9 @@ pub(crate) fn raw_far_walls(
                 _ => HouseExtras::DEFAULT,
             };
         }
+    }
+    if form_off.is_none() {
+        site.count_the_missed_storey();
     }
     let wide = f32::from(site.width) * 0.25;
     let deep = f32::from(site.depth) * 0.25;

@@ -450,6 +450,30 @@ class ArchitecturalMappingTests(unittest.TestCase):
         foot, ground = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"], lambda x, z: float(base), streets=lot["streets"])
         return bh.map_house_record(bld, outline, lot, foot, ground, obs_row=obs_row, view_files=view_files, mode=mode, min_views=1)
 
+    def test_a_hill_behind_a_home_costs_it_no_storey_and_a_fall_behind_it_adds_none(self):
+        # The same 9.2 m home of #3295 on a level street. Only the ground behind it differs.
+        facts = dict(hood="Noe Valley", year_built=1925, era="1907-1929", use="apartments", units=7, storeys_assessor=2, storeys_measured=3)
+        front = 668000.0
+
+        def floors(behind, eave_m, **more):
+            """Upper storeys of the lot whose ground is `behind` cells over the street at its back."""
+            base = 500 + min(behind, 0)
+            verts = make_rect_verts(518000, 668000, 120, 180, street_sides=("front",), eave_abs=base + int(eave_m * 10))
+            outline = make_outline_row(verts, base=base)
+            bld = make_building_from_outline(0, outline, **{**facts, **more}, eave_m=eave_m, front_rise_m=0.0, site_relief_m=abs(behind) / 10)
+            lot, reason = bh.fit_lot_rect(bld, outline)
+            self.assertIsNone(reason)
+            ground_at = lambda x, z: 500.0 + behind * min(1.0, max(0.0, (z - front) / 180.0))
+            foot, ground = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"], ground_at, streets=lot["streets"])
+            self.assertLessEqual(max(ground["front"]) - min(ground["front"]), 10)
+            return bh.map_house_record(bld, outline, lot, foot, ground)[0]["floors"]
+
+        self.assertEqual(floors(0, 9.2), 2)
+        self.assertEqual(floors(19, 9.2), 2, "a hill behind")
+        self.assertEqual(floors(-19, 9.2), 1, "7.3 m over the street, and a fall behind")
+        self.assertEqual(floors(19, 8.4), 1, "two storeys under a low eave")
+        self.assertEqual(floors(19, 9.2, use="office", units=0), 1, "an office of two tall storeys")
+
     def test_corner_stoop_requests_windows_without_changing_the_ground_use(self):
         verts = make_rect_verts(518000, 668000, 120, 180, street_sides=("front", "left"), eave_abs=576)
         rec, _ = self._fit_and_map(
