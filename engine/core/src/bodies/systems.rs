@@ -537,10 +537,10 @@ impl Bodies {
     }
 
     /// As `ragdoll_spawn`, from the pose they were last drawn in (#1405).
-    pub fn ragdoll_spawn_drawn(&mut self, feet_pos: [f32; 3], yaw: f32, drawn: crate::ragdoll::Drawn) -> u32 {
+    pub fn ragdoll_spawn_drawn(&mut self, feet_pos: [f32; 3], yaw: f32, drawn: crate::ragdoll::Drawn, legs: Option<&crate::ragdoll::Legs>) -> u32 {
         self.aim(feet_pos.map(|v| v.floor() as i32));
         let drawn = crate::ragdoll::Drawn { hips: self.origin.heard(drawn.hips), ..drawn };
-        let ragdoll = crate::ragdoll::Ragdoll::as_drawn(self.origin.heard(feet_pos), yaw, &drawn);
+        let ragdoll = crate::ragdoll::Ragdoll::as_drawn_on(self.origin.heard(feet_pos), yaw, &drawn, legs);
         self.take_in(ragdoll)
     }
 

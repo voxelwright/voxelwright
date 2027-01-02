@@ -171,6 +171,23 @@ export interface LimbTransform {
   frame: Float64Array
 }
 
+/** The legs of one drawn body, in the measures the core builds a ragdoll's by (`Legs` in `engine/core/src/ragdoll/build.rs`), cells. */
+export interface LegMeasures {
+  /** From the hip's joint to the knee's, and from there to the ankle's. */
+  readonly thigh: number
+  readonly shin: number
+  /** The ankle's joint over the sole, the shoe flat on the floor. */
+  readonly ankle: number
+  /** Where the hip's joint is from the drawn `Hips` bone, along the pelvis' own axes: under it, behind it, and out to its
+   * side. The solver has its hip joints level with that bone, so without the first of these no leg is long enough. */
+  readonly hipUnder: number
+  readonly hipBehind: number
+  readonly hipOut: number
+  /** How far the sole reaches behind the ankle and ahead of it, along the foot segment. */
+  readonly soleBehind: number
+  readonly soleAhead: number
+}
+
 /** Complete render-ready pose output produced by `poseToLimbTransforms`. */
 export interface RagdollRenderPose {
   id: number
@@ -187,6 +204,8 @@ export interface RagdollRenderPose {
   visibility: LimbVisibility
   limbs: LimbTransform[]
   stumpCaps: WorldStumpCap[]
+  /** Their own legs, if their ragdoll was made on them. `limbs` lie as far along those. */
+  legs?: LegMeasures
 }
 
 export interface PoseBridgeOptions {
@@ -196,6 +215,8 @@ export interface PoseBridgeOptions {
   broad?: number
   /** Interpretation of `pose.bones`: `'world'` (default, matches `ragdoll.rs::pack_pose`) or `'local'` (parent-relative `1..12`). */
   space?: 'world' | 'local'
+  /** The legs this ragdoll was made on. Without them it has the ones that everybody had. */
+  legs?: LegMeasures
 }
 
 // ── Quaternion Math (matching `engine/core/src/ragdoll.rs`) ─────────────────
@@ -451,6 +472,9 @@ export function packPoseWords(pose: RagdollPoseRecord): Uint32Array<ArrayBuffer>
 
 // ── Skeleton Proportions & Dismemberment Visibility ─────────────────────────
 
+/** Half the thickness of a foot (cells), and how high its ankle is on the legs that everybody had. */
+const FOOT_RADIUS = 0.5
+
 interface JointGeom {
   parent: BoneId
   child: BoneId
@@ -482,14 +506,18 @@ function vUnit(v: readonly [number, number, number], fallback: Vec3): Vec3 {
 
 /**
  * Computes exact COM-relative joint anchors matching `engine/core/src/ragdoll.rs::standing_scaled`
- * and `engine/page/people.ts`.
+ * and `engine/page/people.ts`, on `legs` of their own if they have them.
  */
-function buildJoints(tall: number, broad: number): { hipY: number; joints: JointGeom[] } {
-  const thighLen = 4.5 * tall
-  const calfLen = 4.0 * tall
-  const sole = 0.5
-  const hipY = thighLen + calfLen + sole
-  const hipHalfX = 1.02 * broad
+function buildJoints(tall: number, broad: number, legs?: LegMeasures): { hipY: number; joints: JointGeom[] } {
+  const thighLen = legs?.thigh ?? 4.5 * tall
+  const calfLen = legs?.shin ?? 4.0 * tall
+  const sole = legs?.ankle ?? FOOT_RADIUS
+  const footAhead = legs ? 0.5 * (legs.soleAhead - legs.soleBehind) : 0.55
+  // The hips, which the trunk goes by, and the legs' own joints: one height but for somebody who was measured.
+  const legY = thighLen + calfLen + sole
+  const hipY = legY + (legs?.hipUnder ?? 0)
+  const legZ = legs?.hipBehind ?? 0
+  const hipHalfX = legs?.hipOut ?? 1.02 * broad
   const shoulderHalfX = 2.55 * broad
   const upperArmLen = 3.4 * tall
   const neckYFromChest = 4.9 * tall
@@ -511,19 +539,19 @@ function buildJoints(tall: number, broad: number): { hipY: number; joints: Joint
   const elbRPiv: Vec3 = [shoulderHalfX, shRPiv[1] - upperArmLen, 0]
   const farmRCom: Vec3 = [shoulderHalfX, elbRPiv[1] - 1.9 * tall, 0]
 
-  const hipLPiv: Vec3 = [-hipHalfX, hipY, 0]
-  const thighLCom: Vec3 = [-hipHalfX, hipY - 0.5 * thighLen, 0]
-  const kneeLPiv: Vec3 = [-hipHalfX, hipY - thighLen, 0]
-  const shinLCom: Vec3 = [-hipHalfX, kneeLPiv[1] - 0.5 * calfLen, 0]
-  const ankleLPiv: Vec3 = [-hipHalfX, sole, 0]
-  const footLCom: Vec3 = [-hipHalfX, sole, -0.55]
+  const hipLPiv: Vec3 = [-hipHalfX, legY, legZ]
+  const thighLCom: Vec3 = [-hipHalfX, legY - 0.5 * thighLen, legZ]
+  const kneeLPiv: Vec3 = [-hipHalfX, legY - thighLen, legZ]
+  const shinLCom: Vec3 = [-hipHalfX, kneeLPiv[1] - 0.5 * calfLen, legZ]
+  const ankleLPiv: Vec3 = [-hipHalfX, sole, legZ]
+  const footLCom: Vec3 = [-hipHalfX, FOOT_RADIUS, legZ - footAhead]
 
-  const hipRPiv: Vec3 = [hipHalfX, hipY, 0]
-  const thighRCom: Vec3 = [hipHalfX, hipY - 0.5 * thighLen, 0]
-  const kneeRPiv: Vec3 = [hipHalfX, hipY - thighLen, 0]
-  const shinRCom: Vec3 = [hipHalfX, kneeRPiv[1] - 0.5 * calfLen, 0]
-  const ankleRPiv: Vec3 = [hipHalfX, sole, 0]
-  const footRCom: Vec3 = [hipHalfX, sole, -0.55]
+  const hipRPiv: Vec3 = [hipHalfX, legY, legZ]
+  const thighRCom: Vec3 = [hipHalfX, legY - 0.5 * thighLen, legZ]
+  const kneeRPiv: Vec3 = [hipHalfX, legY - thighLen, legZ]
+  const shinRCom: Vec3 = [hipHalfX, kneeRPiv[1] - 0.5 * calfLen, legZ]
+  const ankleRPiv: Vec3 = [hipHalfX, sole, legZ]
+  const footRCom: Vec3 = [hipHalfX, FOOT_RADIUS, legZ - footAhead]
 
   const joints: JointGeom[] = [
     { parent: BONE.Pelvis, child: BONE.Chest, joint: 'spine', parentAnchor: vSub(spinePiv, pelvisCom), childAnchor: vSub(spinePiv, chestCom), stumpNormal: [0, 1, 0], stumpRadius: 1.15 * broad },
@@ -564,14 +592,14 @@ export function expandMissingLimbs(missingLimbs: number): number {
  * Maps a `missingLimbs` bitmask to `people.ts` segment visibility flags (hiding severed limbs
  * and their distal hands/feet) and returns exposed joint stumps for stump capping.
  */
-export function limbVisibility(missingLimbs: number, opts: Pick<PoseBridgeOptions, 'tall' | 'broad'> = {}): LimbVisibility {
+export function limbVisibility(missingLimbs: number, opts: Pick<PoseBridgeOptions, 'tall' | 'broad' | 'legs'> = {}): LimbVisibility {
   const tall = clampScale(opts.tall)
   const broad = clampScale(opts.broad)
   const effectiveMissing = expandMissingLimbs(missingLimbs)
   const bones: boolean[] = new Array(BONE_COUNT)
   for (let i = 0; i < BONE_COUNT; i++) bones[i] = (effectiveMissing & (1 << i)) === 0
 
-  const { joints } = buildJoints(tall, broad)
+  const { joints } = buildJoints(tall, broad, opts.legs)
   const stumps: StumpCap[] = []
   for (const j of joints) {
     if (bones[j.parent] && !bones[j.child]) {
@@ -645,20 +673,32 @@ export interface DrawnBody {
   readonly turns: Float32Array<ArrayBuffer>
   /** The way they were really going, whichever way they faced (cells a second). */
   readonly goes: Vec3
+  /** Their own legs, as long as they are drawn. None for a body that they could not be measured on. */
+  readonly legs?: LegMeasures
 }
 
 /** How far somebody may be from where they were drawn (cells): a little, and as far as they go in a slow frame (seconds).
  * Up and down, as far as a driver is let down into the seat. */
 const MOVED = 2, MOVED_SECONDS = 0.1, MOVED_UP = 5
+/** What `ragdoll_spawn_drawn` is told of a pose, and then of their legs. */
+const POSE_WORDS = 6 + BONE_COUNT * 4, LEG_WORDS = 8
 
 /** A drawn body as the core's `ragdoll_spawn_drawn` reads it. None if it was drawn somewhere else than where they stand
  * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. */
-export function drawnWords({ hips, stood, turns, goes }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
+export function drawnWords({ hips, stood, turns, goes, legs }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
   const moved = Math.hypot(feet[0] - stood[0], feet[2] - stood[2])
   if (!(moved <= MOVED + MOVED_SECONDS * Math.hypot(goes[0], goes[2]) && Math.abs(feet[1] - stood[1]) <= MOVED_UP)) return undefined
-  const words = new Float32Array(6 + BONE_COUNT * 4)
+  const words = new Float32Array(POSE_WORDS + (legs ? LEG_WORDS : 0))
   words.set(hips, 0); words.set(goes, 3); words.set(turns, 6)
+  if (legs) words.set([legs.thigh, legs.shin, legs.ankle, legs.hipOut, -legs.hipUnder, legs.hipBehind, legs.soleBehind, legs.soleAhead], POSE_WORDS)
   return words
+}
+
+/** The legs in a body's words, as the core was told them: what its poses are read with (`poseToLimbTransforms`). */
+export function legsIn(words: Float32Array | undefined): LegMeasures | undefined {
+  if (words?.length !== POSE_WORDS + LEG_WORDS) return undefined
+  const [thigh, shin, ankle, hipOut, up, hipBehind, soleBehind, soleAhead] = words.subarray(POSE_WORDS)
+  return { thigh, shin, ankle, hipOut, hipUnder: -up, hipBehind, soleBehind, soleAhead }
 }
 
 /**
@@ -677,8 +717,8 @@ export function poseToLimbTransforms(pose: RagdollPoseRecord, opts: PoseBridgeOp
   const worldRots = space === 'local' ? localToWorldQuats(pose.bones) : pose.bones.map((q) => quatNorm(q))
   const localRots = space === 'local' ? pose.bones.map((q) => quatNorm(q)) : worldToLocalQuats(worldRots)
 
-  const visibility = limbVisibility(pose.missingLimbs, { tall, broad })
-  const { hipY, joints } = buildJoints(tall, broad)
+  const visibility = limbVisibility(pose.missingLimbs, { tall, broad, legs: opts.legs })
+  const { hipY, joints } = buildJoints(tall, broad, opts.legs)
 
   const coms: Vec3[] = new Array(BONE_COUNT)
   const origins: Vec3[] = new Array(BONE_COUNT)
@@ -743,6 +783,7 @@ export function poseToLimbTransforms(pose: RagdollPoseRecord, opts: PoseBridgeOp
     visibility,
     limbs,
     stumpCaps,
+    ...opts.legs && { legs: opts.legs },
   }
 }
 

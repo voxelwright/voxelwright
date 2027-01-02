@@ -47,6 +47,41 @@ pub struct Drawn {
     pub turns: [Quat; BONE_COUNT],
 }
 
+/// The legs of one drawn body (#1405), all in cells: a ragdoll made without them has legs of 4.5 and 4 on a foot 0.5 high.
+/// Every bone weighs what it did, so a longer one is harder to turn, by its length squared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Legs {
+    /// From the joint of the hip to the knee, and from there to the ankle.
+    pub thigh: f32,
+    pub shin: f32,
+    /// How high the ankle is over the sole, foot flat. The foot hangs that far under it.
+    pub ankle: f32,
+    /// Where the right leg's joint is from the place `Drawn::hips` tells of, along the pelvis' own axes: to the right, up
+    /// and back. The left one's is its mirror image.
+    pub joint: Vec3,
+    /// How far behind the ankle and ahead of it the sole bears, flat on the ground: the two ends of the line that the foot's
+    /// capsule is drawn about. (It is round there, and goes on for its radius beyond each, off the ground.)
+    pub heel: f32,
+    pub toe: f32,
+}
+
+/// A foot's capsule (cells): half its thickness.
+const FOOT_RADIUS: f32 = 0.5;
+
+impl Legs {
+    /// `None` for what is no leg: a number that is none, a foot thicker than its ankle is high, or one with no length.
+    pub fn checked(self) -> Option<Self> {
+        let long = |v: f32| (2.0..=8.0).contains(&v);
+        let fits = long(self.thigh) && long(self.shin) && (FOOT_RADIUS..=2.5).contains(&self.ankle) && self.joint[1..].iter().all(|v| v.abs() <= 2.0);
+        (fits && (0.2..=2.5).contains(&self.joint[0]) && (0.0..=2.0).contains(&self.heel) && (0.2..=4.0).contains(&self.toe)).then_some(self)
+    }
+
+    /// How high the hips are over the ground, straight up on flat feet.
+    pub(super) fn high(&self) -> f32 {
+        self.thigh + self.shin + self.ankle - self.joint[1]
+    }
+}
+
 impl Ragdoll {
     /// with nominal `people.ts` proportions (`tall = 1.0, broad = 1.0`, standing height ~18.1 cells).
     pub fn standing(feet_pos: Vec3, yaw: f32) -> Self {
@@ -55,14 +90,19 @@ impl Ragdoll {
 
     /// Spawns a standing active ragdoll scaled by `people.ts` `tall` and `broad` factors.
     pub fn standing_scaled(feet_pos: Vec3, yaw: f32, tall: f32, broad: f32) -> Self {
+        Self::built(feet_pos, yaw, tall, broad, None)
+    }
+
+    fn built(feet_pos: Vec3, yaw: f32, tall: f32, broad: f32, legs: Option<Legs>) -> Self {
         let tall = tall.clamp(0.75, 1.35);
         let broad = broad.clamp(0.75, 1.35);
 
-        let thigh_len = 4.5 * tall;
-        let calf_len = 4.0 * tall;
-        let sole = 0.5;
-        let hip_y = thigh_len + calf_len + sole;
-        let hip_half_x = 1.02 * broad;
+        let (thigh_len, calf_len, sole) = legs.map_or((4.5 * tall, 4.0 * tall, FOOT_RADIUS), |l| (l.thigh, l.shin, l.ankle));
+        // The length of a foot, and how far its middle is ahead of the ankle.
+        let (foot_len, foot_ahead) = legs.map_or((2.80, 0.55), |l| (l.heel + l.toe + 2.0 * FOOT_RADIUS, 0.5 * (l.toe - l.heel)));
+        // The hips, which the trunk goes by, and the legs' own joints: one height but for somebody who was measured.
+        let leg_y = thigh_len + calf_len + sole;
+        let (hip_y, hip_half_x, leg_z) = legs.map_or((leg_y, 1.02 * broad, 0.0), |l| (l.high(), l.joint[0], l.joint[2]));
         let shoulder_half_x = 2.55 * broad;
         let upper_arm_len = 3.4 * tall;
         let forearm_len = 4.1 * tall;
@@ -90,19 +130,19 @@ impl Ragdoll {
         let elb_r_piv = [shoulder_half_x, sh_r_piv[1] - upper_arm_len, 0.0];
         let farm_r_com = [shoulder_half_x, elb_r_piv[1] - 1.9 * tall, 0.0];
 
-        let hip_l_piv = [-hip_half_x, hip_y, 0.0];
-        let thigh_l_com = [-hip_half_x, hip_y - 0.5 * thigh_len, 0.0];
-        let knee_l_piv = [-hip_half_x, hip_y - thigh_len, 0.0];
-        let shin_l_com = [-hip_half_x, knee_l_piv[1] - 0.5 * calf_len, 0.0];
-        let ankle_l_piv = [-hip_half_x, sole, 0.0];
-        let foot_l_com = [-hip_half_x, sole, -0.55];
+        let hip_l_piv = [-hip_half_x, leg_y, leg_z];
+        let thigh_l_com = [-hip_half_x, leg_y - 0.5 * thigh_len, leg_z];
+        let knee_l_piv = [-hip_half_x, leg_y - thigh_len, leg_z];
+        let shin_l_com = [-hip_half_x, knee_l_piv[1] - 0.5 * calf_len, leg_z];
+        let ankle_l_piv = [-hip_half_x, sole, leg_z];
+        let foot_l_com = [-hip_half_x, FOOT_RADIUS, leg_z - foot_ahead];
 
-        let hip_r_piv = [hip_half_x, hip_y, 0.0];
-        let thigh_r_com = [hip_half_x, hip_y - 0.5 * thigh_len, 0.0];
-        let knee_r_piv = [hip_half_x, hip_y - thigh_len, 0.0];
-        let shin_r_com = [hip_half_x, knee_r_piv[1] - 0.5 * calf_len, 0.0];
-        let ankle_r_piv = [hip_half_x, sole, 0.0];
-        let foot_r_com = [hip_half_x, sole, -0.55];
+        let hip_r_piv = [hip_half_x, leg_y, leg_z];
+        let thigh_r_com = [hip_half_x, leg_y - 0.5 * thigh_len, leg_z];
+        let knee_r_piv = [hip_half_x, leg_y - thigh_len, leg_z];
+        let shin_r_com = [hip_half_x, knee_r_piv[1] - 0.5 * calf_len, leg_z];
+        let ankle_r_piv = [hip_half_x, sole, leg_z];
+        let foot_r_com = [hip_half_x, FOOT_RADIUS, leg_z - foot_ahead];
 
         let bones = [
             BoneState::new(to_world(pelvis_com), q_yaw, 3.55 * broad, 1.00, [1.0, 0.0, 0.0], 11.0),
@@ -114,10 +154,10 @@ impl Ragdoll {
             BoneState::new(to_world(farm_r_com), q_yaw, forearm_len, 0.62, [0.0, 1.0, 0.0], 1.7),
             BoneState::new(to_world(thigh_l_com), q_yaw, thigh_len, 0.85, [0.0, 1.0, 0.0], 7.8),
             BoneState::new(to_world(shin_l_com), q_yaw, calf_len, 0.72, [0.0, 1.0, 0.0], 3.6),
-            BoneState::new(to_world(foot_l_com), q_yaw, 2.80, sole, [0.0, 0.0, -1.0], 1.1),
+            BoneState::new(to_world(foot_l_com), q_yaw, foot_len, FOOT_RADIUS, [0.0, 0.0, -1.0], 1.1),
             BoneState::new(to_world(thigh_r_com), q_yaw, thigh_len, 0.85, [0.0, 1.0, 0.0], 7.8),
             BoneState::new(to_world(shin_r_com), q_yaw, calf_len, 0.72, [0.0, 1.0, 0.0], 3.6),
-            BoneState::new(to_world(foot_r_com), q_yaw, 2.80, sole, [0.0, 0.0, -1.0], 1.1),
+            BoneState::new(to_world(foot_r_com), q_yaw, foot_len, FOOT_RADIUS, [0.0, 0.0, -1.0], 1.1),
         ];
 
         // Exact local anchors satisfy parent_com + parent_anchor == child_com + child_anchor.
@@ -359,6 +399,7 @@ impl Ragdoll {
             reflex_state: ReflexState::default(),
             tall,
             broad,
+            legs,
             hit_timer: [0.0; BONE_COUNT],
             hit_duration: [0.0; BONE_COUNT],
             hit_min_gain: [1.0; BONE_COUNT],
@@ -421,7 +462,12 @@ impl Ragdoll {
     /// near as these joints can hold it, and going as they went. It is also the pose they try to keep, all but limp, so
     /// no two who are knocked down fall or lie alike. `standing` had everyone fall from attention.
     pub fn as_drawn(feet_pos: Vec3, yaw: f32, drawn: &Drawn) -> Self {
-        let mut r = Self::standing(feet_pos, yaw);
+        Self::as_drawn_on(feet_pos, yaw, drawn, None)
+    }
+
+    /// The same on legs of their own, if they were measured.
+    pub fn as_drawn_on(feet_pos: Vec3, yaw: f32, drawn: &Drawn, legs: Option<&Legs>) -> Self {
+        let mut r = Self::built(feet_pos, yaw, 1.0, 1.0, legs.and_then(|l| l.checked()));
         for (b, turn) in r.bones.iter_mut().zip(drawn.turns) {
             b.rot = q_norm(turn);
         }
@@ -432,8 +478,9 @@ impl Ragdoll {
         let pelvis = &mut r.bones[BoneId::Pelvis.index()];
         pelvis.pos = v_add(drawn.hips, q_rotate(pelvis.rot, [0.0, 0.45, 0.0]));
         r.join_up();
-        // These limbs are not quite as long as the drawn ones. Whatever is in the ground by that comes up out of it.
-        let sunk = (feet_pos[1] + 0.05 - r.aabb().0[1]).max(0.0);
+        // These limbs are not quite as long as the drawn ones. Whatever is in the ground by that comes up out of it. On legs of
+        // their own their feet are where they were drawn, one of them down in the gutter if it was: that is no reason to rise.
+        let sunk = if r.legs.is_some() { 0.0 } else { (feet_pos[1] + 0.05 - r.aabb().0[1]).max(0.0) };
         let vel = v_clamp_len(drawn.vel, MAX_LIN_VEL);
         for b in &mut r.bones {
             b.pos[1] += sunk;
@@ -521,7 +568,7 @@ impl Ragdoll {
     /// Standing pelvis COM height above feet for this ragdoll's `tall` scale.
     #[inline]
     pub fn standing_pelvis_height(&self) -> f32 {
-        (4.5 + 4.0) * self.tall + 0.5 + 0.45
+        self.legs.map_or((4.5 + 4.0) * self.tall + 0.5, |l| l.high()) + 0.45
     }
 
     /// Character height and breadth scale factors `(tall, broad)` matching `people.ts`.

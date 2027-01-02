@@ -502,6 +502,7 @@ const ALL_CHECKS = [
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],
   ['character-fall', 'node', ['../kits/test/character-fall.mjs'], false],
+  ['own-legs', 'node', ['../kits/test/own-legs.ts'], false],
   ['character-canopy', 'node', ['../kits/test/character-canopy.mjs'], false, here, { noCore: true }],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],

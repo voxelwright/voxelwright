@@ -40,6 +40,7 @@ import {
   type PoseInertializer,
   type TransitionMode,
 } from './character-graph.ts'
+import { legsOf } from './character-legs.ts'
 import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
 import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import type { Carried } from '../../engine/page/decks.ts'
@@ -1635,7 +1636,9 @@ export function drawnJointsOf(inst: CharacterAnimInstance): DrawnJoints | null {
 /** The body as it was last drawn, and as it was going: what somebody who is struck falls from. */
 export function drawnBodyOf(inst: CharacterAnimInstance): DrawnBody | null {
   const rig = inst.hasOut ? ragdollRigFor(inst.asset) : null
-  return rig && { ...segmentsOf(inst.asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), goes: [inst.velX, 0, inst.velZ] }
+  if (!rig) return null
+  const legs = legsOf(inst.asset, inst.variety.heightScale)
+  return { ...segmentsOf(inst.asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), goes: [inst.velX, 0, inst.velZ], ...legs && { legs } }
 }
 
 const smoothstep01 = (x: number): number => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t) }

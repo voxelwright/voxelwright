@@ -385,6 +385,61 @@ use super::*;
         }
     }
 
+    /// Somebody shorter in the leg than everybody was, on a thicker shoe.
+    const SHORT: Legs = Legs { thigh: 3.7, shin: 3.6, ankle: 0.9, joint: [0.9, -0.4, 0.2], heel: 0.6, toe: 1.7 };
+
+    /// Everybody fell on legs of one length, and whoever was drawn on shorter ones sank in the road as they were shot (#1405).
+    #[test]
+    fn they_fall_on_the_legs_they_are_drawn_on() {
+        let straight = Drawn { hips: [0.0, SHORT.high(), 0.0], ..drawn(0.0, 0.0, &PoseChannels::default()) };
+        let r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &straight, Some(&SHORT));
+        let (lo, drift) = (r.aabb().0[1], r.max_joint_drift());
+        assert!(lo.abs() < 1e-3 && drift < 1e-3, "flat on the ground and in one piece: {lo:.4} cells over it, joints {drift:.4} apart");
+        let at = |child: BoneId| {
+            let j = r.joints.iter().find(|j| j.child == child).unwrap();
+            r.bones[child.index()].world_point(j.child_anchor)
+        };
+        for (thigh, shin, foot, side) in [(BoneId::ThighL, BoneId::ShinL, BoneId::FootL, -1.0), (BoneId::ThighR, BoneId::ShinR, BoneId::FootR, 1.0)] {
+            let (hip, knee, ankle) = (at(thigh), at(shin), at(foot));
+            let told = [SHORT.joint[0] * side, SHORT.high() + SHORT.joint[1], SHORT.joint[2]];
+            assert!(v_len(v_sub(hip, told)) < 1e-3, "{thigh:?} turns at {hip:?}, drawn at {told:?}");
+            let long = [v_len(v_sub(hip, knee)), v_len(v_sub(knee, ankle)), ankle[1]];
+            for (is, told) in long.iter().zip([SHORT.thigh, SHORT.shin, SHORT.ankle]) {
+                assert!((is - told).abs() < 1e-3, "{thigh:?}, shin and ankle are {long:?} long");
+            }
+        }
+        // (Without them they are lifted by what everybody's legs are longer: 4.5 and 4 on a foot 0.5 high, and 0.05 over the ground.)
+        let lifted = Ragdoll::as_drawn([0.0; 3], 0.0, &straight).bones[0].pos[1] - r.bones[0].pos[1];
+        assert!((lifted - (9.05 - SHORT.high())).abs() < 1e-3, "on everybody's legs they start {lifted:.3} cells higher");
+        assert!((r.standing_pelvis_height() - SHORT.high() - 0.45).abs() < 1e-6);
+    }
+
+    /// Numbers that are no leg (a pack measured wrong) leave them everybody's, to the bit: nobody flies apart by one.
+    #[test]
+    fn legs_that_are_none_change_nothing() {
+        let fall = |legs: Option<&Legs>| {
+            let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &drawn(0.0, 0.0, &STRIDE), legs);
+            r.apply_hit(BoneId::Chest, r.bones[1].pos, [3000.0, 400.0, 900.0], 0.0, false);
+            for _ in 0..240 { r.step(1.0 / 120.0, &flat_floor) }
+            r.bones.iter().flat_map(|b| b.pos.into_iter().chain(b.rot)).map(f32::to_bits).collect::<Vec<_>>()
+        };
+        let everybodys = fall(None);
+        assert_ne!(everybodys, fall(Some(&SHORT)), "legs of their own are not heard");
+        for bad in [f32::NAN, f32::INFINITY, -4.0, 0.0, 1e4] {
+            for legs in [
+                Legs { thigh: bad, ..SHORT }, Legs { shin: bad, ..SHORT }, Legs { ankle: bad, ..SHORT }, Legs { toe: bad, ..SHORT },
+                Legs { joint: [bad, 0.0, 0.0], ..SHORT },
+            ] {
+                assert_eq!(everybodys, fall(Some(&legs)), "{legs:?}");
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, -4.0, 1e4] {
+            for legs in [Legs { heel: bad, ..SHORT }, Legs { joint: [0.9, bad, 0.0], ..SHORT }, Legs { joint: [0.9, 0.0, bad], ..SHORT }] {
+                assert_eq!(everybodys, fall(Some(&legs)), "{legs:?}");
+            }
+        }
+    }
+
     #[test]
     fn two_struck_alike_in_different_strides_do_not_fall_alike() {
         let mirrored = PoseChannels {

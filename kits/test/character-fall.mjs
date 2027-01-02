@@ -56,32 +56,40 @@ const step = (id, dt = DT) => {
 {
   const worst = {}
   for (const asset of packs) for (const [what, person] of Object.entries(DOING)) for (const frames of [60, 71, 83, 95]) {
-    const d = drawnAs(asset, person, frames), id = spawn(d), pose = step(id)
+    const d = drawnAs(asset, person, frames), id = spawn(d), pose = step(id, 0)
     assert.ok(pose, `${asset.name}, ${what}: the core made somebody`)
-    const w = worst[what] ??= { turn: 0, foot: 0, hips: 0, spin: 0, who: '', whose: '', spins: '' }
+    const w = worst[what] ??= { turn: 0, foot: 0, hips: 0, spin: 0, shin: 0, who: '', whose: '', spins: '', shins: '' }
     for (let b = 0; b < 13; b++) {
       const was = quatRotate([...d.body.turns.subarray(b * 4, b * 4 + 4)], along(b)), off = between(was, quatRotate(pose.bones[b], along(b)))
       const name = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}`
       if (b === BONE.FootL || b === BONE.FootR) { if (off > w.foot) { w.foot = off; w.whose = name } } else if (off > w.turn) { w.turn = off; w.who = name }
     }
-    const low = quatRotate(pose.bones[BONE.Pelvis], [0, -0.45, 0]), hips = pose.pelvisPos.map((v, k) => v + low[k] - d.go[k] * DT)
+    const low = quatRotate(pose.bones[BONE.Pelvis], [0, -0.45, 0]), hips = pose.pelvisPos.map((v, k) => v + low[k])
     w.hips = Math.max(w.hips, Math.hypot(...hips.map((v, k) => v - d.body.hips[k])))
-    // (Nothing has struck them: a limb that turns fast now was thrown about by the start itself. A foot comes down on the road.)
+    // (Nothing has struck them: a limb that turns fast now was thrown about by the start itself. A foot comes down on the road,
+    // and the shin turns over it.)
     const next = step(id)
-    for (let b = 0; b < 13; b++) { const spin = between(quatRotate(pose.bones[b], along(b)), quatRotate(next.bones[b], along(b))) / DT; if (b !== BONE.FootL && b !== BONE.FootR && spin > w.spin) { w.spin = spin; w.spins = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` } }
+    for (let b = 0; b < 13; b++) {
+      const spin = between(quatRotate(pose.bones[b], along(b)), quatRotate(next.bones[b], along(b))) / DT, name = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}`
+      if (b === BONE.FootL || b === BONE.FootR) continue
+      if (b === BONE.ShinL || b === BONE.ShinR) { if (spin > w.shin) { w.shin = spin; w.shins = name } } else if (spin > w.spin) { w.spin = spin; w.spins = name }
+    }
     core.ragdoll_remove(id)
   }
-  for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a foot at most ${degrees(w.foot).toFixed(1)} degrees (${w.whose}); a limb then turns at ${w.spin.toFixed(1)} rad/s at most (${w.spins})`)
+  for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a foot at most ${degrees(w.foot).toFixed(1)} degrees (${w.whose}); a limb then turns at ${w.spin.toFixed(1)} rad/s at most (${w.spins}), a shin at ${w.shin.toFixed(1)} (${w.shins})`)
   for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a limb points at most ${degrees(w.turn).toFixed(1)} degrees from where it was drawn (${w.who}), the hips ${w.hips.toFixed(2)} cells`)
-  // Two things this body cannot do as it was drawn: its ankles only bend, and turn neither out nor far, and its legs are one
-  // length, so that whoever has shorter ones is lifted by the difference. The drawing eases both in (RAGDOLL_IN_SECONDS).
+  // One thing this body cannot do as it was drawn: its ankles only bend, and turn neither out nor far. The drawing eases that
+  // in (RAGDOLL_IN_SECONDS). Its legs are as long as the drawn ones (own-legs.ts), so the hips are where they were. On one
+  // length of leg for everybody they were lifted by up to 16 cm.
   for (const [what, w] of Object.entries(worst)) {
     assert.ok(degrees(w.turn) < 15, `${what}: ${w.who} jumps ${degrees(w.turn).toFixed(0)} degrees as the ragdoll takes over`)
     assert.ok(degrees(w.foot) < 55, `${what}: ${w.whose} jumps ${degrees(w.foot).toFixed(0)} degrees`)
-    assert.ok(w.hips < 1.7, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
-    // (A shin is 4 cells long: it turns at that rate over a planted foot, by itself.)
+    assert.ok(w.hips < 0.05, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
+    // (A shin is 4 cells long: it turns at that rate over a planted foot, by itself. One that lands, or stands on its toes, is
+    // stopped by the road within the step: then it may go as fast as a runner swings their own, some 17 rad/s, and no more.)
     const own = (DOING[what].pace ?? 0) / 4
     assert.ok(w.spin < 5 + own, `${what}: ${w.spins} is thrown about at ${w.spin.toFixed(1)} rad/s by the start itself`)
+    assert.ok(w.shin < Math.min(17, 10 + own), `${what}: ${w.shins} is thrown about at ${w.shin.toFixed(1)} rad/s by the start itself`)
   }
   ok(`${packs.length} rigs, ${Object.keys(DOING).length} things to be doing: the ragdoll begins in the pose that was drawn`)
 }
@@ -103,6 +111,7 @@ const step = (id, dt = DT) => {
   // Struck at 50 km/h from every side, nobody's legs open into a split. The hips let a thigh go out straight sideways: in
   // 41 of 96 such falls the legs stood more than 100 degrees apart for over 0.3 s, in the air and on the road.
   const asset = packs.find((a) => a.name.startsWith('resident')), down = [0, -1, 0]
+  const HELD = 105
   let open = 0, whose = '', splits = 0, falls = 0, kick = 0
   for (const what of ['walking', 'running', 'standing']) for (const frames of [60, 72]) for (let way = 0; way < 8; way++) {
     const id = spawn(drawnAs(asset, DOING[what], frames)), a = way * Math.PI / 4
@@ -114,7 +123,7 @@ const step = (id, dt = DT) => {
       from ??= [...p.pelvisPos]; went = Math.hypot(p.pelvisPos[0] - from[0], p.pelvisPos[2] - from[2]); seen++
       const apart = degrees(between(quatRotate(p.bones[BONE.ThighL], down), quatRotate(p.bones[BONE.ThighR], down)))
       if (apart > open) { open = apart; whose = `${what}, pushed at ${way * 45} degrees` }
-      longest = Math.max(longest, wide = apart > 100 ? wide + DT : 0)
+      longest = Math.max(longest, wide = apart > HELD ? wide + DT : 0)
       // How far up in front of the body a leg comes with its knee straight.
       const [hx, hy, hz, hw] = p.bones[BONE.Pelvis]
       for (const [thigh, shin] of [[BONE.ThighL, BONE.ShinL], [BONE.ThighR, BONE.ShinR]]) {
@@ -127,8 +136,9 @@ const step = (id, dt = DT) => {
     falls++
     if (longest > 0.3) splits++
   }
-  console.log(`      legs at most ${open.toFixed(0)} degrees apart (${whose}); over 100 for more than 0.3 s in ${splits} of ${falls} falls`)
-  // (They are held at 100, and are a little past it only for the moment a blow lands.)
+  console.log(`      legs at most ${open.toFixed(0)} degrees apart (${whose}); over ${HELD} for more than 0.3 s in ${splits} of ${falls} falls`)
+  // (They are held at 100, and are a little past it: lying on them, by a degree or two in one fall of 200, and for the moment a
+  // blow lands by more.)
   assert.ok(open < 115 && splits === 0, `people are thrown into splits (${open.toFixed(0)} degrees, ${splits} of ${falls} falls)`)
   assert.ok(kick < 105, `a straight leg comes ${kick.toFixed(0)} degrees up in front of them`)
   ok(`nobody who is struck falls into a split, or kicks a straight leg more than ${kick.toFixed(0)} degrees up`)
@@ -156,7 +166,7 @@ const step = (id, dt = DT) => {
 {
   // Knocked about, every limb is solid to the others. A phone held to the chest may not be flung off it by the first step:
   // struck twice with nothing left over, they only begin to fall.
-  let worst = 0, whose = ''
+  let worst = 0, whose = '', shin = 0, shins = ''
   for (const asset of packs) for (const what of ['filming with a phone', 'on a phone as they walk', 'running']) {
     const d = drawnAs(asset, DOING[what], 71), id = spawn(d)
     for (const way of [1, -1]) core.ragdoll_hit(id, BONE.Pelvis, 4000 * way, 0, 0, 0)
@@ -167,14 +177,18 @@ const step = (id, dt = DT) => {
       assert.equal(now.mode, 2, 'they are limp')
       for (let b = 0; b < 13; b++) {
         const spin = between(quatRotate(was.bones[b], along(b)), quatRotate(now.bones[b], along(b))) * 240 - (DOING[what].pace ?? 0) / 4
-        if (b !== BONE.FootL && b !== BONE.FootR && spin > worst) { worst = spin; whose = `${asset.name}, ${what}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` }
+        const name = `${asset.name}, ${what}, ${Object.keys(BONE).find((k) => BONE[k] === b)}`
+        if (b === BONE.FootL || b === BONE.FootR) continue
+        if (b === BONE.ShinL || b === BONE.ShinR) { if (spin > shin) { shin = spin; shins = name } } else if (spin > worst) { worst = spin; whose = name }
       }
       was = now
     }
     core.ragdoll_remove(id)
   }
-  console.log(`      limp, a limb turns at ${worst.toFixed(1)} rad/s at the most in the first steps (${whose})`)
+  console.log(`      limp, a limb turns at ${worst.toFixed(1)} rad/s at the most in the first steps (${whose}), a shin at ${shin.toFixed(1)} (${shins})`)
   assert.ok(worst < 8, `a limb is flung off the body it starts in (${worst.toFixed(1)} rad/s: ${whose})`)
+  // (A runner's foot that lands within these steps stops on the road, and the shin turns over it.)
+  assert.ok(shin < 17, `a shin is flung off the body it starts in (${shin.toFixed(1)} rad/s: ${shins})`)
   ok('nor are limbs that touch flung apart as they go limp')
 }
 {

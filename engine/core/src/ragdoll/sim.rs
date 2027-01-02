@@ -37,6 +37,8 @@ pub struct Ragdoll {
     // Height & width scale factors matching people.ts `tall` and `broad`.
     pub(super) tall: f32,
     pub(super) broad: f32,
+    /// Their own legs, if they were measured.
+    pub(super) legs: Option<super::build::Legs>,
 
     // Localized HitReaction recovery timers per bone.
     pub(super) hit_timer: [f32; BONE_COUNT],
