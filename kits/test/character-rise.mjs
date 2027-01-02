@@ -8,14 +8,16 @@
 // what the player did until this, and what people in the street still do.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createAnimInstance, RAGDOLL_OUT_SECONDS, stepCharacterAnim } from '../characters/character-anim.ts'
+import { createAnimInstance, RAGDOLL_OUT_SECONDS, sampleClipPose, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { placeRise, riseAt, riseBorne, riseFrame, RISE_WALKS, RISES, roomToStand } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { lowest, shoeVertices, skinOf } from './motion/skin.mjs'
-import { roster, donors } from './motion/cast.mjs'
+import { wearMotion } from '../characters/motion-match.ts'
+import { parseMotionSet } from '../characters/motion-set.ts'
+import { roster, donors, file } from './motion/cast.mjs'
 
 const CORE = process.argv.includes('--core'), DT = 1 / 60
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../../engine/page/core.wasm', import.meta.url)))
@@ -278,18 +280,38 @@ for (const [what, top, ceiling] of [['a floor', () => 0, NaN], ['a floor under a
 }
 ok('what bears them as they get up is the ground they lie on, under a low ceiling and on a hillside too')
 
-// Nor is what stands beside them: between walls, or kerbs of 10 and 20 cm, they fall with the floor.
-for (const high of [1, 2, 30]) for (const on of ['prone', 'supine']) for (const yaw of [0, 1.3, Math.PI]) {
+// Nor is what stands beside them: between walls, or kerbs of 10 and 20 cm, they fall with the floor, with their hips downhill of their feet too.
+for (const high of [1, 2, 30]) for (const downhill of [0, 3]) for (const on of ['prone', 'supine']) for (const yaw of [0, 1.3, Math.PI]) {
   const at = [10, 0, 10], [hx, hz] = RISES[on].hips, hips = [10 + Math.cos(yaw) * hx - Math.sin(yaw) * hz, 10 + Math.sin(yaw) * hx + Math.cos(yaw) * hz]
   let dug = 0
-  const free = (x, z) => Math.min(Math.hypot(x + 0.5 - at[0], z + 0.5 - at[2]), Math.hypot(x + 0.5 - hips[0], z + 0.5 - hips[1])) < 1.2
-  const solid = (x, y, z) => free(x, z) ? y < -dug : y < high
+  const off = (x, z) => [Math.hypot(x + 0.5 - at[0], z + 0.5 - at[2]), Math.hypot(x + 0.5 - hips[0], z + 0.5 - hips[1])]
+  const solid = (x, y, z) => { const [feet, body] = off(x, z); return y < (body < feet ? -downhill : 0) + (Math.min(feet, body) < 1.2 ? -dug : high) }
   const ground = (x, y, z) => { const from = Math.floor(y); for (let k = from; k > from - 40; k--) if (solid(Math.floor(x), k, Math.floor(z))) return k + 1; return -99 }
   const borne = riseBorne({ on, at, from: at, yaw, frame: [0, 0, 0, 1] }, ground)
   for (const [cells, want] of [[0, true], [1, true], [4, false], [40, false]]) {
     dug = cells
-    for (let u = 0; u <= 1; u += 0.05) assert.equal(borne(u), want, `${on} beside ${high} cells, turned by ${yaw.toFixed(1)}, with ${cells} cells of the floor gone: ${u.toFixed(2)} into it`)
+    for (let u = 0; u <= 1; u += 0.05) assert.equal(borne(u), want, `${on} beside ${high} cells, hips ${downhill} lower, turned by ${yaw.toFixed(1)}, with ${cells} cells of the floor gone: ${u.toFixed(2)} into it`)
   }
 }
 ok('and not the walls or kerbs beside them')
+
+// As the game draws the player: in their own recorded motion, which holds each shoe where it came down. What it was held by before they fell
+// was put on the left one again in the first frame after the rise.
+{
+  const worn = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose), { toeL, toeR, legL, legR } = limbRigFor(worn)
+  for (const on of ['prone', 'supine']) for (const walked of [0, 90]) {
+    const inst = createAnimInstance(worn), { seconds } = RISES[on]
+    let t = 50, z = 0
+    const draw = (how) => { stepCharacterAnim(inst, { seed: 1, own: true, walking: 0, running: 0, pace: 0, stride: 0, down: 0, yaw: 0, at: [0, 0, z], time: t += DT, footGround: () => 0, ...how }, [0, 0, 0], t)
+      return [toeL, toeR, legL[1], legR[1]].map((n) => [0, 1, 2].map((a) => inst.outModel[12 + a] + inst.outModel[a] * inst.worldMats[n * 16 + 12] + inst.outModel[4 + a] * inst.worldMats[n * 16 + 13] + inst.outModel[8 + a] * inst.worldMats[n * 16 + 14])) }
+    for (let i = 0; i < walked; i++) { z -= 14 * DT; draw({ walking: 1, pace: 14 }) }
+    for (let i = 0; i < 90; i++) draw({})
+    let before, was
+    for (let s = DT; s < seconds * RISE_WALKS; s += DT) { before = was; was = draw({ frame: [0, 0, 0, 1], gettingUp: { t: s, duration: seconds, on, lie: [0, 0, 0, 1] } }) }
+    const now = draw({}), off = now.map((p, k) => Math.hypot(...p.map((v, a) => v - 2 * was[k][a] + before[k][a])))
+    if (process.argv.includes('--rows')) console.log(`  ${on}, walked ${walked}: ${off.map((v) => (v * 10).toFixed(1))} cm`)
+    assert.ok(Math.max(...off) < 0.15, `let go after getting up ${on}, a toe or knee is ${off.map((v) => (v * 10).toFixed(1))} cm off its path in one frame`)
+  }
+}
+ok('let go into the motion the player wears, no shoe or knee jumps')
 console.log(`character-rise: ${passed} checks passed`)

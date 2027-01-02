@@ -2184,7 +2184,9 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
     const kept = p.climbing || p.inCar || p.ragdollPose || teleported ? 0 : Math.exp(-dt * COMES_BACK)
     inst.offX = Math.abs(inst.offX * kept) < 0.01 ? 0 : inst.offX * kept
     inst.offZ = Math.abs(inst.offZ * kept) < 0.01 ? 0 : inst.offZ * kept
-    for (const shoe of inst.shoes) shoe.on = false
+    // (Nor is anything left of where a shoe was held: what comes next blends out of the legs as they were drawn. Kept, it was put on
+    // the first shoe to stand after a get-up, a climb or a car, and moved it aside by 4 cm in one frame.)
+    for (const shoe of inst.shoes) { shoe.on = shoe.quick = false; shoe.byX = shoe.byZ = shoe.step = shoe.up = 0 }
     return null
   }
   if (inst.matcher?.index !== worn.index) inst.matcher = createMatcher(worn.index)
