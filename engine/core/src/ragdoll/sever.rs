@@ -123,7 +123,7 @@ impl DetachedLimb {
         for (idx, b) in self.bones.iter().enumerate() {
             collect_bone_voxel_contacts(idx, b, &mut solid, &mut going, &mut contacts);
         }
-        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, &mut going, h);
+        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, &mut going, h, PUT_OUT);
 
         // 4. XPBD constraint projection.
         for iter in 0..3 {

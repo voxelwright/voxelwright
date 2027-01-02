@@ -25,10 +25,14 @@ const HERE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 /** What was measured, by the pack's own nodes: it outlives the mesh, which is dropped once the GPU has it (characters.ts). */
 const measured = new WeakMap<CharacterAsset['nodes'], LegFit | null>()
 
+const hasMesh = (asset: CharacterAsset) => asset.staticVertices.length >= asset.vertexCount * CHR_STATIC_FLOATS
+  && asset.skinWeights.length >= asset.vertexCount * 4 && asset.skinJoints.length >= asset.vertexCount * 4
+
 /** The legs of somebody drawn `size` times as tall as this body was made, or undefined for one that has none to measure. */
 export function legsOf(asset: CharacterAsset, size: number): LegMeasures | undefined {
   let fit = measured.get(asset.nodes)
-  if (fit === undefined) measured.set(asset.nodes, fit = legFitOf(asset))
+  // (A copy whose mesh was dropped before anybody measured it says nothing of the one that still has it.)
+  if (fit === undefined && hasMesh(asset)) measured.set(asset.nodes, fit = legFitOf(asset))
   return fit ? {
     thigh: fit.thigh * size, shin: fit.shin * size, ankle: fit.ankle * size,
     hipUnder: fit.hipUnder * size, hipBehind: fit.hipBehind * size, hipOut: fit.hipOut * size,
@@ -40,8 +44,7 @@ export function legsOf(asset: CharacterAsset, size: number): LegMeasures | undef
 export function legFitOf(asset: CharacterAsset): LegFit | null {
   const { legL, legR, toeL, toeR, hips } = limbRigFor(asset), rig = ragdollRigFor(asset)
   if (!legL || !legR || toeL < 0 || toeR < 0 || !rig || hips < 0) return null
-  // (A mesh that was dropped has nothing to measure.)
-  if (asset.staticVertices.length < asset.vertexCount * CHR_STATIC_FLOATS) return null
+  if (!hasMesh(asset)) return null
   const n = asset.nodes.length, world = new Float32Array(n * 16), palette = new Float32Array(asset.jointNodes.length * 16)
   const rest = (of: 'translation' | 'rotation' | 'scale') => Float32Array.from(asset.nodes.flatMap((node) => [...node[of]]))
   forwardKinematics(asset, rest('translation'), rest('rotation'), rest('scale'), world)

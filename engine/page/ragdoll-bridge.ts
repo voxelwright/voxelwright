@@ -683,15 +683,22 @@ const MOVED = 2, MOVED_SECONDS = 0.1, MOVED_UP = 5
 /** What `ragdoll_spawn_drawn` is told of a pose, and then of their legs. */
 const POSE_WORDS = 6 + BONE_COUNT * 4, LEG_WORDS = 8
 
+/** The least and the most that each leg word may be for the core to take the legs (`Legs::checked` in `ragdoll/build.rs`):
+ * thigh, shin, ankle, and where the hip's joint is, out, up and back; then the sole behind the ankle and ahead. Legs it would
+ * not take are not told, or the page would draw and shoot at others than it has. `kits/test/own-legs.ts` holds the two to one another. */
+export const LEG_RANGES: readonly (readonly [least: number, most: number])[] = [[2, 8], [2, 8], [0.5, 2.5], [0.2, 2.5], [-2, 2], [-2, 2], [0, 2], [0.2, 4]]
+
 /** A drawn body as the core's `ragdoll_spawn_drawn` reads it. None if it was drawn somewhere else than where they stand
- * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. */
+ * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. None
+ * either if a number of it is none: the core would have them standing. */
 export function drawnWords({ hips, stood, turns, goes, legs }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
   const moved = Math.hypot(feet[0] - stood[0], feet[2] - stood[2])
   if (!(moved <= MOVED + MOVED_SECONDS * Math.hypot(goes[0], goes[2]) && Math.abs(feet[1] - stood[1]) <= MOVED_UP)) return undefined
-  const words = new Float32Array(POSE_WORDS + (legs ? LEG_WORDS : 0))
+  const words = new Float32Array(POSE_WORDS + LEG_WORDS)
   words.set(hips, 0); words.set(goes, 3); words.set(turns, 6)
+  if (!words.every(Number.isFinite)) return undefined
   if (legs) words.set([legs.thigh, legs.shin, legs.ankle, legs.hipOut, -legs.hipUnder, legs.hipBehind, legs.soleBehind, legs.soleAhead], POSE_WORDS)
-  return words
+  return LEG_RANGES.every(([least, most], i) => words[POSE_WORDS + i]! >= least && words[POSE_WORDS + i]! <= most) ? words : words.slice(0, POSE_WORDS)
 }
 
 /** The legs in a body's words, as the core was told them: what its poses are read with (`poseToLimbTransforms`). */

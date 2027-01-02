@@ -877,7 +877,7 @@ export type RagdollWasmCore =
   Partial<Pick<
     CoreFullExports,
     | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex'
+    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex' | 'ragdoll_spawn_drawn' | 'edits_room' | 'memory'
   >>
 
 function toReflexKind(code: number): RagdollReflexKind {
@@ -897,7 +897,13 @@ export function createWasmRagdollCallbacks(
 ): RagdollMoverCallbacks {
   return {
     ...opts,
-    ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(feet[0], feet[1], feet[2], yaw),
+    ragdollSpawn: (feet, yaw, drawn) => {
+      if (!drawn || !core.ragdoll_spawn_drawn || !core.edits_room || !core.memory) return core.ragdoll_spawn(feet[0], feet[1], feet[2], yaw)
+      // The room first, then the memory: making room may grow it.
+      const room = core.edits_room(drawn.length)
+      new Float32Array(core.memory.buffer, room, drawn.length).set(drawn)
+      return core.ragdoll_spawn_drawn(feet[0], feet[1], feet[2], yaw, drawn.length)
+    },
     ragdollHit: (id, bone, impulse, cutEnergy) => core.ragdoll_hit(id, bone, impulse[0], impulse[1], impulse[2], cutEnergy) !== 0,
     ragdollEnableReflexes: (id) => (core.ragdoll_enable_reflexes ? core.ragdoll_enable_reflexes(id) !== 0 : false),
     ragdollBlastCover: (id, blastPos, intensity) =>

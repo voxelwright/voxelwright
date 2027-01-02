@@ -39,6 +39,8 @@ pub struct Ragdoll {
     pub(super) broad: f32,
     /// Their own legs, if they were measured.
     pub(super) legs: Option<super::build::Legs>,
+    /// How long they have been one (seconds).
+    pub(super) made: f32,
 
     // Localized HitReaction recovery timers per bone.
     pub(super) hit_timer: [f32; BONE_COUNT],
@@ -754,7 +756,9 @@ impl Ragdoll {
                 collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, going, &mut contacts);
             }
         }
-        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, going, h);
+        let new = self.legs.is_some() && self.made < LET_OUT_SECONDS;
+        self.made += h;
+        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, going, h, if new { LET_OUT } else { PUT_OUT });
 
         // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
         let self_collide = self.mode == RagdollMode::FullRagdoll;

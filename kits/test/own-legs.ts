@@ -9,13 +9,14 @@
 import assert from 'node:assert/strict'
 import { createAnimInstance, crowdVariety, drawnBodyOf, stepCharacterAnim, type CharacterAnimInstance } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
+import { legsOf } from '../characters/character-legs.ts'
 import { placeRise, riseAt, riseFrame, RISES } from '../characters/character-rise.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { ragdollRigFor } from '../characters/character-ragdoll.ts'
 import { CHR_STATIC_FLOATS, type CharacterAsset } from '../../engine/page/character-format.ts'
 import type { CoreExports } from '../../engine/page/core-abi.d.ts'
 import type { Person } from '../../engine/page/people.ts'
-import { BONE, drawnWords, legsIn, poseToLimbTransforms, quatRotate, type RagdollPoseRecord, type RagdollRenderPose, type Vec3 } from '../../engine/page/ragdoll-bridge.ts'
+import { BONE, drawnWords, LEG_RANGES, legsIn, poseToLimbTransforms, quatRotate, type RagdollPoseRecord, type RagdollRenderPose, type Vec3 } from '../../engine/page/ragdoll-bridge.ts'
 import { raycastFolkBones } from '../../engine/page/ragdoll-live.ts'
 import { createLab, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.ts'
 import { roster, donors } from './motion/cast.mjs'
@@ -77,14 +78,14 @@ function begin(lab: Lab, words: Float32Array, feet: Vec3): number {
 }
 const told = (lab: Lab, id: number, dt: number): RagdollPoseRecord => lab.advance(dt).poses.find((p) => p.id === id)!
 
-/** Somebody of this rig who has stood for a second, and how to go on drawing them. */
-function somebody(asset: CharacterAsset, size: ReturnType<typeof crowdVariety>, top: (x: number, z: number) => number) {
+/** Somebody of this rig who has stood for a second, or done what `doing` says, and how to go on drawing them. */
+function somebody(asset: CharacterAsset, size: ReturnType<typeof crowdVariety>, top: (x: number, z: number) => number, doing: Partial<Person> = {}) {
   const inst = createAnimInstance(asset, size), feet: Vec3 = [X, top(X, Z), Z], anchor: Vec3 = [X - 8, PAD_Y, Z - 8]
   let t = 50
   const draw = (how: Partial<Person> = {}) => stepCharacterAnim(inst, {
     seed: 11, own: false, walking: 0, running: 0, stride: 0, down: 0, yaw: 0, at: feet, time: t += DT, footGround: top, ...how,
   } as Person, anchor, t)
-  for (let i = 0; i < 60; i++) draw()
+  for (let i = 59; i >= 0; i--) draw({ ...doing, at: [feet[0], feet[1], feet[2] + (doing.pace ?? 0) * i * DT] })
   return { inst, feet, draw, as: (pose: RagdollRenderPose) => draw({ at: pose.feetPos, yaw: pose.yaw, ragdollPose: pose }) }
 }
 /** Where a joint of theirs is drawn. */
@@ -105,8 +106,8 @@ interface Fall {
   stood: boolean
 }
 
-function shoot(lab: Lab, asset: CharacterAsset, size: ReturnType<typeof crowdVariety>, top: (x: number, z: number) => number, [bone, push]: readonly [number, number], own: boolean): Fall {
-  const { inst, feet, as } = somebody(asset, size, top), rig = limbRigFor(asset), shoes = shoeVertices(asset, rig) as number[][]
+function shoot(lab: Lab, asset: CharacterAsset, size: ReturnType<typeof crowdVariety>, top: (x: number, z: number) => number, [bone, push]: readonly [number, number], own: boolean, doing?: Partial<Person>): Fall {
+  const { inst, feet, as } = somebody(asset, size, top, doing), rig = limbRigFor(asset), shoes = shoeVertices(asset, rig) as number[][]
   const body = drawnBodyOf(inst)!, { legs, ...bare } = body, words = drawnWords(own ? body : bare, feet)!
   assert.ok(legs, `${asset.name}: has legs to measure`)
   const id = begin(lab, words, feet)
@@ -138,7 +139,9 @@ function shoot(lab: Lab, asset: CharacterAsset, size: ReturnType<typeof crowdVar
   return fall
 }
 
-const LIMITS = { sunk: 0.8, over: 0.2, apart: 0.35 }
+// (Whoever goes down lies with a shoe on its side by the end, and it is wider than the round foot of the body: that much is in
+// the road. Whoever is shot in the leg keeps standing.)
+const LIMITS = { sunk: { 'in the chest': 0.8, 'in the leg': 0.2, 'on the move': 0.9 }, over: 0.2, apart: 0.35 }
 const most = (falls: readonly Fall[], of: 'sunk' | 'over' | 'lifted' | 'apart') => falls.reduce((a, b) => b[of] > a[of] ? b : a)
 for (const [ground, { top }] of Object.entries(GROUNDS)) for (const [where, shot] of Object.entries(SHOTS)) {
   const lab = core(ground), fallen = (own: boolean) => packs.flatMap((asset) => sizesOf(asset).map((size) => shoot(lab, asset, size, top, shot, own)))
@@ -148,8 +151,8 @@ for (const [ground, { top }] of Object.entries(GROUNDS)) for (const [where, shot
     console.log(`      ${ground}, shot ${where}, on ${whose}: shoes in the ground by ${say('sunk')}; the lower one over it by ${say('over')}; the joints of the legs off by ${say('apart')}; lifted ${cm(most(all, 'lifted').lifted)}; ${all.filter((f) => f.stood).length} of ${all.length} keep their feet`)
   }
   for (const what of ['sunk', 'over', 'apart'] as const) {
-    const worst = most(falls, what)
-    assert.ok(worst[what] <= LIMITS[what], `${ground}, shot ${where}: ${worst.who}, ${what} ${cm(worst[what])} cm`)
+    const worst = most(falls, what), limit = what === 'sunk' ? LIMITS.sunk[where as keyof typeof SHOTS] : LIMITS[what]
+    assert.ok(worst[what] <= limit, `${ground}, shot ${where}: ${worst.who}, ${what} ${cm(worst[what])} cm`)
     assert.ok(EVERYBODYS || middle(falls.map((f) => f[what])) <= middle(today.map((f) => f[what])) + 0.01, `${ground}, shot ${where}: most of them are ${what} by more than they were`)
   }
   assert.ok(most(falls, 'lifted').lifted < 0.02, `${ground}: ${most(falls, 'lifted').who} is lifted ${cm(most(falls, 'lifted').lifted)} cm as their body is made`)
@@ -160,6 +163,17 @@ for (const [ground, { top }] of Object.entries(GROUNDS)) for (const [where, shot
   ok(`${ground}, shot ${where}: all ${falls.length} fall on their own legs`)
 }
 
+for (const [what, doing] of Object.entries({
+  walking: { walking: 1, pace: 14 }, running: { walking: 1, running: 1, pace: 40 }, crouching: { crouching: true, walking: 1, pace: 8 }, 'filming with a phone': { filming: 1 },
+} satisfies Record<string, Partial<Person>>)) {
+  const { top } = GROUNDS['flat road']!, lab = core('flat road')
+  const fallen = (own: boolean) => packs.map((asset) => shoot(lab, asset, sizesOf(asset)[1]!, top, SHOTS['in the chest'], own, doing))
+  const today = fallen(false), falls = EVERYBODYS ? today : fallen(true), worst = most(falls, 'sunk'), before = most(today, 'sunk')
+  console.log(`      shot as they are ${what}: shoes in the ground by ${cm(middle(falls.map((f) => f.sunk)))} cm, ${cm(worst.sunk)} at most (${worst.who}); on everybody's legs ${cm(middle(today.map((f) => f.sunk)))}, ${cm(before.sunk)} at most`)
+  assert.ok(worst.sunk <= LIMITS.sunk['on the move'], `${what}: ${worst.who}, ${cm(worst.sunk)} cm in the ground`)
+  assert.ok(most(falls, 'lifted').lifted < 0.02, `${what}: ${most(falls, 'lifted').who} is lifted ${cm(most(falls, 'lifted').lifted)} cm as their body is made`)
+  ok(`shot as they are ${what}: their shoes stay on the road`)
+}
 {
   // Shot in the chest, left lying for two and a half seconds, and up again with the recorded rise (character-rise.ts). Their
   // legs are as long as they lie as when it takes over, so a foot has less of a way to go.
@@ -219,11 +233,18 @@ for (const [ground, { top }] of Object.entries(GROUNDS)) for (const [where, shot
   }
   const asset = packs.find((a) => a.name.includes('chef'))!, { inst, feet, as } = somebody(asset, sizesOf(asset)[1]!, top), words = drawnWords(drawnBodyOf(inst)!, feet)!
   const bare = print(fallOf(told58(words), feet))
-  for (const [what, bad] of [['no length', 0], ['no number', NaN], ['a mile', 1e4]] as const) {
-    const wrong = words.slice()
-    wrong[words.length - 8] = bad
-    assert.equal(print(fallOf(wrong, feet)), bare, `a thigh of ${what} leaves the legs that everybody had`)
+  // What is no leg leaves them everybody's in the core, and is not told by the page, which else would draw and shoot at others
+  // than the core has: the two draw the line at the same place for each of the eight.
+  const body = drawnBodyOf(inst)!, legWord = words.length - 8, wrong = (i: number, to: number) => { const w = words.slice(); w[legWord + i] = to; return w }
+  for (const [i, [low, high]] of LEG_RANGES.entries()) for (const [to, taken] of [[low, true], [high, true], [low - 0.01, false], [high + 0.01, false], [NaN, false]] as const) {
+    const w = wrong(i, to), at = `leg word ${i} at ${to}`
+    assert.equal(print(fallOf(w, feet)) !== bare, taken, `${at}: the core ${taken ? 'takes' : 'refuses'} it`)
+    assert.equal(legsIn(drawnWords({ ...body, legs: legsIn(w)! }, feet)) !== undefined, taken, `${at}: the page ${taken ? 'tells' : 'keeps'} it`)
   }
+  assert.equal(drawnWords({ ...body, hips: [NaN, 0, 0] }, feet), undefined, 'a pose that is none is not told')
+  const fresh = { ...asset, nodes: [...asset.nodes] }, dropped = { ...fresh, staticVertices: new Float32Array(0) }
+  assert.equal(legsOf(dropped, 1), undefined, 'there is nothing to measure on a mesh that was dropped')
+  assert.ok(legsOf(fresh, 1) && legsOf(dropped, 1), 'and once the whole one was measured, its copies have its legs')
   const shot = fallOf(words, feet, [BONE.ShinL, 0, 0, 900, 900]), pose = poseToLimbTransforms(shot, { legs: legsIn(words) })
   for (let i = 0; i < 12; i++) as(pose)
   const cap = pose.stumpCaps.find((c) => c.severedBone === BONE.ShinL)

@@ -414,6 +414,24 @@ use super::*;
         assert!((r.standing_pelvis_height() - SHORT.high() - 0.45).abs() < 1e-6);
     }
 
+    /// Drawn with their soles in the road, as a cook who crouches is, they are let out of it: put out as fast as anybody else,
+    /// their shins whip up under them (`kits/test/character-fall.mjs`).
+    #[test]
+    fn whoever_is_drawn_in_the_road_is_let_out_of_it() {
+        let crouched = PoseChannels { swing_l: 1.0, swing_r: 1.0, knee_l: 1.5, knee_r: 1.5, ankle_l: 0.5, ankle_r: 0.5, ..Default::default() };
+        let low = |r: &Ragdoll| [BoneId::FootL, BoneId::FootR].map(|b| r.bones[b.index()].aabb().0[1]).into_iter().fold(f32::INFINITY, f32::min);
+        let mut d = Drawn { hips: [0.0, 20.0, 0.0], ..drawn(0.0, 0.0, &crouched) };
+        d.hips[1] -= low(&Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, Some(&SHORT))) + 0.5;
+        let mut r = Ragdoll::as_drawn_on([0.0; 3], 0.0, &d, Some(&SHORT));
+        assert!((low(&r) + 0.5).abs() < 0.01, "begun where they were drawn: {:.2}", low(&r));
+        r.set_mode(RagdollMode::FullRagdoll);
+        let after = |r: &mut Ragdoll, steps: usize| { for _ in 0..steps { r.step(1.0 / 120.0, &flat_floor) } low(r) };
+        let (soon, late) = (after(&mut r, 2), after(&mut r, 58));
+        println!("half a cell in the road, {:.2} after a sixtieth of a second and {:.2} after half of one", -soon, -late);
+        assert!(soon < -0.25, "they shoot out of it");
+        assert!(late > -0.05, "still {:.2} in the road", -late);
+    }
+
     /// Numbers that are no leg (a pack measured wrong) leave them everybody's, to the bit: nobody flies apart by one.
     #[test]
     fn legs_that_are_none_change_nothing() {
