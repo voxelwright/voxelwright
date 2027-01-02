@@ -1392,3 +1392,81 @@ fn a_tear_loads_little_of_the_world() {
     let far = ran.bodies.ground.sectors.keys().map(|k| k[2] * 64).max().unwrap();
     assert!(now - was <= 8 && far < LINE + 64, "{was} {now}, as far as {far}");
 }
+
+/// A street of the town's own buildings along x 600, each so wide and with such a front (`detail`: 8 a door, 16 an awning), hollowed to
+/// a front one cell thick. Someone has run through it at `line` from the street, with the feet at `foot`.
+fn through_a_front(from: i32, wide: &[i32], home: bool, detail: i32, stuff: u8, line: i32, [foot, top]: [i32; 2]) -> (Ran, Vec<[i32; 3]>) {
+    use sim_scenarios::{SyntheticBaySpec, SyntheticBuilding, load_synthetic_bay};
+    let (mut spec, mut z, own) = (SyntheticBaySpec::fine_128m(100), from, kind(stuff, OWN));
+    for w in wide {
+        let verts = vec![[600, z, 3], [900, z, 3], [900, z + w, 3], [600, z + w, 3 | 4 | detail << 24]];
+        spec.buildings.push(SyntheticBuilding { verts, roof: 220, wall: own, trim: own, style: 30 | (30 << 8) | u32::from(home) << 16 | 7 << 24, base: 100 });
+        z += w;
+    }
+    // (The guard clears the map when the test's next one is laid, or at its end.)
+    std::mem::forget(load_synthetic_bay(&spec).unwrap());
+    let fill = |x: std::ops::Range<i32>, y: std::ops::Range<i32>, kind: Kind| y.flat_map(|y| (from - 20..z + 20).map(move |z| (y, z))).map(|(y, z)| Run { x0: x.start, x1: x.end, y, z, kind }).collect::<Vec<_>>();
+    let mut bodies = Bodies::new();
+    for runs in [fill(601..905, 104..235, 0), fill(600..601, top..235, 0), fill(570..600, top..235, 0), fill(540..600, 102..foot, kind(CONCRETE, OWN)), fill(601..700, 102..foot, kind(CONCRETE, OWN))] {
+        bodies.ground.push(Edit::Runs(runs), false, None);
+    }
+    // (The front itself is of one stuff all over, without its windows: what it has outside is as the town makes it.)
+    bodies.ground.push(Edit::Runs((foot..top).flat_map(|y| (from..z).map(move |z| Run { x0: 600, x1: 601, y, z, kind: own })).collect()), false, None);
+    bodies.ground.worlds_own = bodies.ground.edits.len();
+    let front: Vec<[i32; 3]> = (foot..top).flat_map(|y| (from..z).flat_map(move |z| (580..601).map(move |x| [x, y, z]))).filter(|c| bodies.ground.solid(c[0], c[1], c[2])).collect();
+    let id = person(&mut bodies, [566, foot + 3, line - 1], SPRINT);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.smash(id, STRONG) && bodies.rupture(id, true));
+    let at = spot(&bodies, id);
+    let mut ran = Ran { bodies, id, from: at, way: Vec::new(), air: 0, jolt: 0.0 };
+    while ran.bodies.smashed(id) == 0 && ran.way.len() < 200 {
+        ran.on(0.0, 1);
+    }
+    assert_eq!(ran.bodies.smashed(id), 1, "{line}: {:?}", ran.end());
+    (ran, front)
+}
+
+/// A front tears through its trim, which is over the pavement and in no lot, and not through the trim of the next one.
+#[test]
+fn a_front_tears_with_its_trim_and_not_with_the_neighbours() {
+    let _clear = sim_scenarios::ClearBay;
+    let mut own = 0;
+    for line in (604..=618).step_by(2) {
+        let (mut ran, front) = through_a_front(300, &[300, 300], true, 8, WOOD, line, [107, 150]);
+        let gone: Vec<[i32; 3]> = front.iter().copied().filter(|c| !ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
+        let (trim, wall) = (gone.iter().filter(|c| c[0] < 600).count(), gone.iter().filter(|c| c[0] == 600).count());
+        let over = gone.iter().filter(|c| c[2] < 600).count();
+        eprintln!("trim at {line}: {wall} of the wall and {trim} of its trim gone, {over} next door");
+        assert!(wall > 150 && over == 0, "{line}: {wall}, {over} next door");
+        own += trim;
+    }
+    assert!(own > 20, "{own}");
+}
+
+/// An awning whose wall went does not hang over the pavement.
+#[test]
+fn an_awning_falls_with_its_wall() {
+    let _clear = sim_scenarios::ClearBay;
+    let mut fell = 0;
+    for z in (0..8).map(|k| 400 + 5 * k) {
+        let (mut ran, front) = through_a_front(z, &[16], false, 16, PLASTER, z + 8, [102, 134]);
+        let mut left: std::collections::HashSet<[i32; 3]> = front.iter().copied().filter(|c| ran.bodies.ground.solid(c[0], c[1], c[2])).collect();
+        let canopy = front.iter().filter(|c| c[0] < 590).count();
+        let mut next: Vec<[i32; 3]> = left.iter().copied().filter(|c| c[1] == 102).collect();
+        next.iter().for_each(|c| { left.remove(c); });
+        while let Some(c) = next.pop() {
+            for k in 0..6 {
+                let mut to = c;
+                to[k / 2] += if k % 2 == 0 { 1 } else { -1 };
+                if left.remove(&to) {
+                    next.push(to);
+                }
+            }
+        }
+        let gone = front.iter().filter(|c| c[0] < 590 && !ran.bodies.ground.solid(c[0], c[1], c[2])).count();
+        eprintln!("awning at {z}: {} cells in the air, {gone} of the {canopy} farthest out gone", left.len());
+        assert!(canopy > 50 && left.is_empty(), "{z}: {} cells in the air", left.len());
+        fell += usize::from(gone == canopy);
+    }
+    assert!(fell > 0);
+}

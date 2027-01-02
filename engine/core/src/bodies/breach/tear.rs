@@ -30,6 +30,8 @@ const STUD: i32 = 3;
 const STUD_HIGH: i32 = 12;
 /// What hangs together with no more cells than this, and with nothing else, is an island in the tear.
 const ISLAND: usize = 160;
+/// What hangs on nothing and does not come out is followed this far: an awning.
+const LOOSE: usize = 600;
 /// And it reaches no farther than this past where the tear may be (cells).
 const BESIDE: i32 = 6;
 /// A slab is of so many cells at least; so many fly from one opening, and so many of anybody's are about at once.
@@ -53,6 +55,8 @@ pub(super) struct Tear {
     pub cells: Vec<([i32; 3], Kind)>,
     pub drawn: Vec<[i32; 3]>,
     pub plates: Vec<Vec<([i32; 3], Kind)>>,
+    /// The box round what is left hanging on nothing and is no wall of this kind: it falls by the support, which has to see all of it.
+    pub loose: Option<([i32; 3], [i32; 3])>,
 }
 
 fn share(seed: u32) -> f32 {
@@ -86,50 +90,58 @@ fn slant(cells: &[[i32; 3]], a: usize) -> f32 {
     if slant.abs() < 0.15 { 0.0 } else { slant }
 }
 
-/// Whose wall the opening is in: the lot that each of its columns is in, and outside every lot the whole building (`houses`) it is of.
+/// Whose wall the opening is in: the lots its columns are in or that reach out to them, and the whole buildings (`houses`) its cells
+/// are of.
 struct Owners<'a> {
     opening: &'a [[i32; 3]],
-    lots: Vec<Option<u64>>,
-    /// Asked only when it comes to a column in no lot: it lays out a house to the last moulding.
-    houses: Option<Vec<Option<u32>>>,
-    /// Of each column asked about.
-    known: Map<[i32; 2], bool>,
+    lots: Vec<u64>,
+    /// The houses of the first so many cells of the opening. No more are asked than it takes: that lays out a house to the last moulding.
+    houses: Vec<Option<u32>>,
+    asked: usize,
+    /// Of each column asked about: the lot it is in, or else the one that reaches out to it.
+    known: Map<[i32; 2], (Option<u64>, bool)>,
 }
 
 impl<'a> Owners<'a> {
     fn of(opening: &'a [[i32; 3]]) -> Self {
-        let mut one = Self { opening, lots: Vec::new(), houses: None, known: Map::default() };
-        one.lots = one.columns().iter().map(|c| breakup::building_of(c[0], c[2])).collect();
-        one.lots.sort_unstable();
-        one.lots.dedup();
+        let mut one = Self { opening, lots: Vec::new(), houses: Vec::new(), asked: 0, known: Map::default() };
+        let mut lots: Vec<u64> = opening.iter().filter_map(|&c| one.lot(c).0).collect();
+        lots.sort_unstable();
+        lots.dedup();
+        one.lots = lots;
         one
     }
 
-    /// A cell of each column of the opening.
-    fn columns(&self) -> Vec<[i32; 3]> {
-        let mut all = self.opening.to_vec();
-        all.sort_unstable_by_key(|c| (c[0], c[2], c[1]));
-        all.dedup_by_key(|c| (c[0], c[2]));
-        all
+    /// The lot of a cell's column, and whether the column is in it.
+    fn lot(&mut self, c: [i32; 3]) -> (Option<u64>, bool) {
+        *self.known.entry([c[0], c[2]]).or_insert_with(|| match breakup::building_of(c[0], c[2]) {
+            Some(lot) => (Some(lot), true),
+            None => (breakup::building_out_to(c[0], c[2]), false),
+        })
+    }
+
+    /// Whether any of the opening is of this house, or with none, of no building at all.
+    fn of_house(&mut self, house: Option<u32>) -> bool {
+        while !self.houses.contains(&house) {
+            let Some(&c) = self.opening.get(self.asked) else { return false };
+            self.asked += 1;
+            let found = crate::bay::house_at(c);
+            if (found.is_some() || self.lot(c).0.is_none()) && !self.houses.contains(&found) {
+                self.houses.push(found);
+            }
+        }
+        true
     }
 
     /// Whether what stands in a cell is of the same building. (Another's wall is not theirs, however it touches this one.)
     fn same(&mut self, c: [i32; 3]) -> bool {
-        if let Some(&known) = self.known.get(&[c[0], c[2]]) {
-            return known;
+        let (lot, inside) = self.lot(c);
+        // (What a whole building has outside its lot is its own, whoever's lot is nearest.)
+        let house = if inside { None } else { crate::bay::house_at(c) };
+        match (lot, house) {
+            (_, Some(_)) | (None, None) => self.of_house(house),
+            (Some(lot), None) => self.lots.contains(&lot),
         }
-        let lot = breakup::building_of(c[0], c[2]);
-        let same = if lot.is_some() {
-            self.lots.contains(&lot)
-        } else {
-            if self.houses.is_none() {
-                self.houses = Some(self.columns().into_iter().map(|c| (c, crate::bay::house_at(c))).filter(|&(c, house)| house.is_some() || breakup::building_of(c[0], c[2]).is_none()).map(|c| c.1).collect());
-            }
-            let house = crate::bay::house_at(c);
-            self.houses.as_ref().is_some_and(|all| all.contains(&house))
-        };
-        self.known.insert([c[0], c[2]], same);
-        same
     }
 }
 
@@ -254,7 +266,7 @@ impl Bodies {
             // (What reaches out of where the tear can be is no island, and is not followed: that may be a long way off.)
             let (mut k, mut holds) = (0, false);
             while k < island.len() && !holds {
-                holds = island.len() > ISLAND || beside(island[k]).any(|c| !changed.asked(c));
+                holds = island.len() > LOOSE || beside(island[k]).any(|c| !changed.asked(c));
                 for c in beside(island[k]) {
                     if !holds && !gone.contains(&c) && self.ground.stops(c[0], c[1], c[2]) && met.insert(c) {
                         island.push(c);
@@ -263,7 +275,11 @@ impl Bodies {
                 }
                 k += 1;
             }
-            let Some((cells, drawn)) = (if holds { None } else { self.island(&mut island, &gone, changed, owners, u) }) else {
+            let Some((cells, drawn)) = (if holds || island.len() > ISLAND { None } else { self.island(&mut island, &gone, changed, owners, u) }) else {
+                if !holds {
+                    let (lo, hi) = bounds(island.iter().copied().chain(torn.loose.iter().flat_map(|b| [b.0, b.1])));
+                    torn.loose = Some((lo, hi));
+                }
                 held.extend(island);
                 continue;
             };
