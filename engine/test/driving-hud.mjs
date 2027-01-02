@@ -283,9 +283,19 @@ const ruleOf = (selector) => {
   assert.ok(at >= 0, `no rule for ${selector} under pointer: fine`)
   return fine.slice(fine.indexOf('{', at) + 1, fine.indexOf('}', at))
 }
+// Each rule under pointer: fine, with its selector list split at the commas outside `:is(a, b)`, and one that ends a selector written out.
+const split = (list) => list.split(/,(?![^(]*\))/).map((s) => s.trim().replace(/\s+/g, ' '))
+const fineRules = [...fine.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, list, body]) => ({
+  body,
+  selectors: split(list).flatMap((s) => {
+    const is = /^(.* ):is\(([^()]*)\)$/.exec(s)
+    return is ? split(is[2]).map((each) => is[1] + each) : [s]
+  }),
+}))
 check('a mission\'s notice is the chamfered strip on the player\'s page too, not only the workshop\'s', () => {
   // (html.plain is the player's page: main/camera.ts. A rule behind :not(.plain) alone never reaches a player.)
-  assert.match(fine, /(^|\n)\s*html #notices p,\s*\n\s*html:not\(\.plain\) #notices p \{/)
+  const strip = fineRules.filter((r) => /clip-path:\s*polygon\(/.test(r.body))
+  assert.ok(strip.some((r) => ['html #notices p', 'html:not(.plain) #notices p'].every((s) => r.selectors.includes(s))), 'no one chamfered rule covers both pages')
 })
 check('the combo is the same strip: the same glass and chamfer, as wide as its words, with a hairline timer', () => {
   const notice = ruleOf('html:not(.plain) #notices p'), combo = ruleOf('html [data-panel="stunts"]')
@@ -309,8 +319,9 @@ check('the multiplier is bright at every tier: a tier\'s dark ink goes with its 
   assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-ink,/)
 })
 check('opal with Reduced Transparency: the solid notices are light enough for opal\'s dark inks (4.5:1)', () => {
-  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] #notices p')
-  const back = /background:\s*(#[0-9a-f]{6})/i.exec(body)?.[1]
+  const solid = fineRules.filter((r) => r.selectors.includes('html[data-vx-solid="1"][data-vx-finish="opal"] #notices p'))
+  assert.equal(solid.length, 1, 'one rule sets opal\'s solid notices')
+  const back = /background:\s*(#[0-9a-f]{6})/i.exec(solid[0].body)?.[1]
   assert.ok(back, 'no solid background')
   const kit = read('kit/css/hardware-v2.css')
   const opal = kit.slice(0, kit.indexOf('--vx-hw-stunt-ink: #086b4a') + 40)
