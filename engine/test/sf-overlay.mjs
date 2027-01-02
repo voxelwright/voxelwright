@@ -1,7 +1,8 @@
 // Shared live San Francisco overlay server (#935): serves static SF tiles, far model, street life, and
 // assets from a built `--dist` folder (`ENGINE_SF_DIST` or `dist-sf`) while overlaying live TypeScript modules
-// (stripped on the fly with mtime caching), `page/core.wasm` and the page itself (#1924) from a target checkout's
-// `engine/` directory. What still comes from the build is in the server's `served.dist`, and `report()` says it.
+// (stripped on the fly with mtime caching), `page/core.wasm`, the page itself (#1924), and the characters and weapons
+// (#3004) from a target checkout's `engine/` directory. What still comes from the build is in the server's
+// `served.dist`, and `report()` says it.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -24,8 +25,15 @@ const STATIC_ASSET_TYPES = {
   '.mp3': (rel) => (rel.startsWith('page/sound/ai/') ? 'audio/mpeg' : null),
   '.woff2': (rel) => (rel.startsWith('kit/fonts/') ? 'font/woff2' : null),
 }
-/** The figures and how they move, which a build copies from `sf/characters/`. */
-const PACK = /^characters\/[a-z0-9-]+\.(chr|mot)$/
+// The figures, how they move and the weapons, which a build copies from `sf/characters/` and `sf/weapons/`. A tool or a
+// source beside them there is not served.
+const PACKS = [
+  [/^characters\/[a-z0-9-]+\.(chr|mot)$/, 'application/octet-stream'],
+  [/^(characters|weapons)\/manifest\.json$/, 'application/json'],
+  [/^weapons\/[A-Za-z0-9_-]+\.glb$/, 'model/gltf-binary'],
+]
+const packType = (rel) => PACKS.find(([path]) => path.test(rel))?.[1] ?? null
+const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false
 const RULES_PATH = /^bay\/rules(?:-[0-9a-f]{64})?\.bin$/
 // What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
 const CODE = /\.(m?js|ts|wasm|css|html)$/
@@ -424,9 +432,10 @@ export async function overlay(dist, code, opts = {}) {
     if (rel === 'page/core.wasm') {
       return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false, rewrite: false } : null
     }
-    if (PACK.test(rel)) {
+    const pack = packType(rel)
+    if (pack) {
       const file = join(codeDir, 'sf', rel)
-      return existsSync(file) ? { file, type: 'application/octet-stream', strip: false, rewrite: false } : null
+      return isFile(file) ? { file, type: pack, strip: false, rewrite: false } : null
     }
     const base = GAME_ROOT.test(rel) ? repo : codeDir
     const ext = extname(rel)
@@ -462,6 +471,18 @@ export async function overlay(dist, code, opts = {}) {
   // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
   // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
   const assembly = existsSync(template) ? await import('../sf/page-html.ts') : null
+  // (The roster too: such a snapshot does not have it.)
+  const roster = assembly ? await import('../page/sf-resident-roster.ts') : null
+  const charactersDir = join(codeDir, 'sf', 'characters')
+  /** Says in the realm's record which characters the checkout ships, as sf/build.ts does: a build from before them says none. */
+  const markCharacters = (realm) => {
+    const packed = roster.sfPackedRoster(JSON.parse(readFileSync(join(charactersDir, 'manifest.json'), 'utf8')))
+    const hasPack = (slug) => isFile(join(charactersDir, `${slug}.chr`))
+    realm.residentSkins = roster.sfResidentRosterComplete(packed.residents.filter(hasPack)) || packed.specialists.some(hasPack)
+    if (hasPack(roster.SF_PLAYER_SKIN)) realm.playerAvatar = roster.SF_PLAYER_SKIN
+    // The build's own pack is served where the checkout has none; with neither, the page would ask for a missing one.
+    else if (!existsSync(join(distDir, 'characters', `${roster.SF_PLAYER_SKIN}.chr`))) delete realm.playerAvatar
+  }
   // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
   let far = []
   if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
@@ -496,13 +517,18 @@ export async function overlay(dist, code, opts = {}) {
       const realm = JSON.parse(parts.realmJson)
       if (realm.pinned?.release === farOldRelease) realm.pinned.release = farNewRelease
       if (realm.packs) { delete realm.packs.far0; delete realm.packs.far1; delete realm.packs.landing }
-      parts.realmJson = JSON.stringify(realm)
+      parts.realmJson = assembly.scriptJson(realm)
     }
     const place = manifest ? assembly.placeManifestTag(manifest) : ''
     index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
     if (far.length && parts.realmJson) {
       const realm = JSON.parse(parts.realmJson)
-      if (realm.bay) parts.realmJson = JSON.stringify({ ...realm, bay: { ...realm.bay, far: far.map((f) => f.entry) } }).replace(/</g, '\\u003c')
+      if (realm.bay) parts.realmJson = assembly.scriptJson({ ...realm, bay: { ...realm.bay, far: far.map((f) => f.entry) } })
+    }
+    if (parts.realmJson && isFile(join(charactersDir, 'manifest.json'))) {
+      const realm = JSON.parse(parts.realmJson)
+      markCharacters(realm)
+      parts.realmJson = assembly.scriptJson(realm)
     }
     // The build asks early for its own hashed core; the page served here loads the checkout's.
     if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
@@ -530,8 +556,9 @@ export async function overlay(dist, code, opts = {}) {
   const site = await plain(distDir, '127.0.0.1', opts?.port ?? 0, {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
-      const parsedUrl = new URL(req.url ?? '/', 'http://x')
-      const rel = decodeURIComponent(parsedUrl.pathname).replace(/^\/+/, '')
+      let rel
+      // An address that cannot be read, as with a broken `%`, is the static server's 404.
+      try { rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '') } catch { return false }
       if (rel === '__vw-live/events' && liveReloadOn) {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -678,7 +705,7 @@ export async function overlay(dist, code, opts = {}) {
       res.end(body)
       return true
     }
-    if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel) && !PACK.test(rel))) return false
+    if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel) && !packType(rel))) return false
     const s = source(rel)
     if (!s) return false
     if (s.rewrite) {
