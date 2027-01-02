@@ -151,7 +151,7 @@ export function emitSettledPieceEffects(
 }
 
 /** At most this many puffs and crumbs for all that powered runners broke in one answer of the mover (#2969). */
-export const IMPACT_PUFFS = 16, IMPACT_CRUMBS = 720
+export const IMPACT_PUFFS = 20, IMPACT_CRUMBS = 720
 /** How far over their soles the middle of someone on foot is, and how hard the heaviest wall on the line pushed back. */
 const MIDDLE = 10, HARDEST = 1800
 /** How far before the middle of a runner the thing they break is. */
@@ -203,45 +203,44 @@ function runnerHits(struck: readonly Struck[], dust: Told['dust']): { hits: Hit[
 }
 
 /**
- * A pair of puffs, one to each side: how far to the side, on and up they start, how fast they go to the side and on, and the
- * rest as `Puffs.roll` has it. `pale` is dust as the wall is, for what stands in the opening; the rest is its shade.
+ * A pair of puffs, one to each side: how far to the side, on and up they start, how fast they go to the side, on and up, the
+ * rest as `Puffs.roll` has it, and how pale the one to the left and to the right is: 0 the wall's shade, 1 as the wall is, over
+ * that whiter.
  */
-type Pair = readonly [side: number, along: number, up: number, aside: number, on: number, size: number, grow: number, life: number, cover: number, pale?: boolean]
+type Pair = readonly [side: number, along: number, up: number, aside: number, on: number, rise: number, size: number, grow: number, life: number, cover: number, left: number, right: number]
 
 /**
- * The dust of one break, the pairs that matter most first. Pale dust stands in the torn sides and the foot of the hole, in the
- * thickness of the wall: there the sun that is on the wall is on it too, and the eye has the dark of the opening behind it. A
- * bank of it goes on into the room, as the eye that follows close behind sees no floor nearer than that. Before the wall
- * itself only shade shows. All of it leaves the middle of the hole and the way ahead clear, and stays under the eye that
- * follows them through: thick for a third of a second, then a thin haze on the floor for one.
+ * The dust of one break, the pairs that matter most first: a thick cloud that bursts out of the whole rim of the hole towards
+ * the eye, its sides, its foot and over its top, with darker lumps behind and outside the pale ones. The sun stands on all of
+ * it alike and the wall behind is as pale as it is, so without those it has no form. Thick is `cover` far over 1: then a puff
+ * is whole to well past half its radius and its edge is lumps, where at 1 only a wisp in its middle shows, for the same pixels.
+ * The middle stays clear, as wide as the runner is, and their head and chest with it. A part goes on into the room, for the
+ * eye to see as it comes through; from half a second on only a haze on the floor is left.
  */
 function impactPairs(h: Hit): Pair[] {
   const mat = h.kind & 15, wood = mat === 10, k = Math.sqrt(Math.min(1, h.push / HARDEST)) * (wood ? 0.85 : 1)
   if (mat === 11) return []
-  if (h.push < SLIGHT) return [[h.half + 0.5, h.far, 5, 16, 8, 1.3, 4, 0.42, 0.34]]
-  // Where the torn sides stand: of a narrow hole only the middles of what went are told. A wall torn wide gives more dust, and
-  // there is room for it beside the runner: `wide`, 0 to 1.
-  const edge = Math.max(5.5, h.half), wide = Math.min(1, Math.max(0, (h.half - 3.5) / 1.5))
+  if (h.push < SLIGHT) return [[h.half + 0.5, h.far, 5, 16, 8, 0, 1.3, 4, 0.42, 0.34, 0, 0]]
+  // (Where the torn sides stand: of a narrow hole only the middles of what went are told.)
+  const edge = Math.max(5.5, h.half), big = 0.7 + 0.3 * k
   const pairs: Pair[] = [
-    // Off the torn sides, as high as their chest. (Small and thick: what is large is gone before the eye is near, `Puffs.roll`.)
-    [edge, h.near + 1.5, 10, (5 - 2 * wide) * k, 0, 2.7 + 1.3 * k + 0.6 * wide, 5 * k, 0.34 + 0.12 * wide, 1.6 + 0.6 * wide, true],
-    // On their side of the wall, the ring of the blow. (A little before the wall: what touches it fades into it. Not much:
-    // they may come at a slant or turn off, which the core does not tell, and then the eye looks at them past this side of
-    // the wall.)
-    [h.half + 4.5, h.near - 2, 11, 30 * k, -6 * k, 2.8 + 1.8 * k, 15 * k, 0.52, 1.65],
-    // On the far side it goes along with them, to both sides of the way, so that there is some before the eye when it
-    // comes through the hole a third of a second later.
-    [edge + 1.5 - 1.5 * wide, h.far + 2, 4 + wide, 38 - 4 * wide, 100, 4.6, 18, 0.58, (wood ? 0.95 : 1.1) + 0.2 * wide, true],
-    // In the foot of the hole, rolling out towards the eye.
-    [edge, h.near + 1.5, 2, 6 * k, -10 * k, 3.5 + 1.8 * k, 7 * k, 0.56, 1.5, true],
+    // The rim of the hole: its sides as high as their chest, and its foot.
+    [edge + 1.1, h.near - 0.2, 13, 6 * k, -2 * k, 4, 5.3 * big, 2, 0.52, 11, 1.6, 1.3],
+    [edge + 0.5, h.near - 0.3, 4, 7 * k, -3 * k, 2, 5.3 * big, 3, 0.54, 11, 1.6, 1.6],
+    // On into the room, to both sides of the way.
+    [edge + 0.3, h.far + 2, 7, 22, 62, 2, 4.4 * big, 5, 0.5, 8, 1.6, 1.6],
   ]
   if (!wood) pairs.push(
-    // Thickest along the foot of the wall.
-    [h.half + 3.7, h.near - 2.5, 4, 28 * k, -10 * k, 4 + 2.5 * k, 22 * k, 0.6, 2.2],
-    // (High up it is gone before the eye comes by, a quarter of a second after them.)
-    [edge, h.near + 1.5, 15, 8 * k, 0, 2.2 + 1.2 * k, 4 * k, 0.24 + 0.06 * wide, 1.2 + 0.4 * wide, true],
+    // Over the top.
+    [2.6, h.near + 0.2, 23.6, 2 * k, -k, 2, 5 * big, 3, 0.4, 11, 0.4, 1.6],
+    // Outside the rim.
+    [edge + 3, h.near + 0.2, 8.5, 7 * k, -k, 3, 5.4 * big, 2, 0.34, 9, 0.4, 1.4],
+    [edge + 0.3, h.near + 0.2, 19.5, 5 * k, -k, 3, 5.3 * big, 2, 0.38, 11, 1.6, 0.4],
+    [edge + 1.4, h.far + 1, 14, 14, 50, 3, 4.2 * big, 5, 0.46, 8, 1.3, 1.3],
+    [edge + 0.4, h.near + 0.3, 23.2, 6 * k, -k, 4, 5.4 * big, 2, 0.34, 9, 0.5, 1.5],
+    [edge + 3, h.near + 0.2, 15, 7 * k, -k, 3, 5.4 * big, 2, 0.34, 9, 1.5, 0.4],
     // What hangs over the floor when the rest has gone.
-    [h.half + 5, h.far + 3, 2, 40, 60, 5, 6, 1.25, 0.34],
+    [h.half + 5, h.far + 3, 2, 40, 60, 0, 5, 6, 1.25, 0.34, 0, 0],
   )
   return pairs
 }
@@ -254,14 +253,16 @@ function rollImpactDust(smoke: Puffs, hits: readonly Hit[], hue: (kind: number) 
     if (!pair) continue
     if (room < 2) return
     room -= 2
-    const [side, along, up, aside, on, size, grow, life, cover, pale] = pair, [ox, , oz] = h.out, c = hue(h.kind)
+    const [side, along, up, aside, on, rise, size, grow, life, cover, left, right] = pair, [ox, , oz] = h.out, c = hue(h.kind)
     // (Pale: a little paler than the stuff itself, as where a piece comes to rest. Shade: mortar and lath, a good deal darker
     // than the face, as in the sun dust of a pale wall's own colour is not seen before it.)
-    const colour: V3 = pale ? [0.35 + 0.5 * c[0] ** 0.45, 0.35 + 0.5 * c[1] ** 0.45, 0.35 + 0.5 * c[2] ** 0.45]
-      : (h.kind & 15) === 10 ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
+    const shade: V3 = (h.kind & 15) === 10 ? [0.45 + 0.45 * c[0], 0.42 + 0.45 * c[1], 0.36 + 0.45 * c[2]]
       : [0.27 + 0.3 * Math.sqrt(c[0]), 0.25 + 0.28 * Math.sqrt(c[1]), 0.22 + 0.26 * Math.sqrt(c[2])]
-    for (const s of [-1, 1]) smoke.roll([h.at[0] + ox * along - oz * side * s, h.at[1] - MIDDLE + up, h.at[2] + oz * along + ox * side * s],
-      [ox * on - oz * aside * s, 0, oz * on + ox * aside * s], colour, size, grow, life, cover)
+    const colour = (pale: number) => shade.map((v, j) => Math.min(1, v + ([0.36, 0.35, 0.32][j] + 0.5 * c[j] ** 0.45 - v) * pale)) as V3
+    // (Not the same to both sides: a mirrored cloud looks made.)
+    const odd = cover > 1 ? Math.sin(n * 2.4 + 0.8) : 0
+    for (const s of [-1, 1]) smoke.roll([h.at[0] + ox * along - oz * side * s, h.at[1] - MIDDLE + up + 1.3 * odd * s, h.at[2] + oz * along + ox * side * s],
+      [ox * on - oz * aside * s, rise, oz * on + ox * aside * s], colour(s < 0 ? left : right), size * (1 - 0.12 * odd * s), grow, life, cover, cover > 1 ? 0.035 : 0)
   }
 }
 
