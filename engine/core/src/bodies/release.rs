@@ -31,11 +31,16 @@ impl Bodies {
 
     /// An edit of the solver's own: into its world, and told.
     pub(crate) fn change(&mut self, mut runs: Vec<Run>) {
+        let skin = self.skin_of(&runs);
+        runs.extend(skin);
+        self.change_only(runs);
+    }
+
+    /// As `change`, of these cells and no more: no skin of a landmark goes with them (`skin`).
+    pub(super) fn change_only(&mut self, mut runs: Vec<Run>) {
         if runs.is_empty() {
             return;
         }
-        let skin = self.skin_of(&runs);
-        runs.extend(skin);
         if !runs.is_sorted_by_key(|r| (r.y, r.z, r.x0)) {
             runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
         }
@@ -702,7 +707,7 @@ impl Bodies {
     }
 
     /// Drops `Ground::recent_mutations` entries older than every started `SupportJob` and streaming `Far`
-    /// job (or up to `edit_gen` when none remain) so the bounded mutation log stays empty at rest (#259, #541).
+    /// job and piece being followed (or up to `edit_gen` when none remain) so the bounded mutation log stays empty at rest (#259, #541).
     pub(super) fn prune_ground_mutations(&mut self) {
         let support_min = self
             .support_jobs
@@ -720,12 +725,8 @@ impl Bodies {
                 _ => f.edit_gen,
             })
             .min();
-        let min_gen = match (support_min, far_min) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => self.ground.edit_gen,
-        };
+        let followed_min = self.followed.iter().filter_map(adrift::Followed::read_since).min();
+        let min_gen = [support_min, far_min, followed_min].into_iter().flatten().min().unwrap_or(self.ground.edit_gen);
         self.ground.prune_mutations_before(min_gen);
     }
 

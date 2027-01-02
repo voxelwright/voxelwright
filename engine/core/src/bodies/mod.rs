@@ -3789,6 +3789,7 @@ impl Bodies {
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()
+            + self.followed.len()
             + self.tall_far.len()
             // (What an edit cut a post of, or gave back, is seen to by the next step: `tend_the_fallen`, #1450.)
             + self.cut_boxes.len()

@@ -29,10 +29,17 @@ impl Blocks64 {
     }
 }
 
+/// A sector as it is followed through. Of one all air or all earth nothing more is kept.
+enum SectorBlocks {
+    Air,
+    Earth,
+    Mixed(Box<Blocks64>),
+}
+
 /// A piece on its way to be followed. Places are in blocks of four cells.
 pub(super) struct Followed {
     from: [i32; 3],
-    sectors: Map<[i32; 3], Box<Blocks64>>,
+    sectors: Map<[i32; 3], SectorBlocks>,
     next: Vec<[i32; 3]>,
     lowest: [i32; 3],
     box_: ([i32; 3], [i32; 3]),
@@ -48,7 +55,14 @@ impl Followed {
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.sectors.capacity() * (std::mem::size_of::<([i32; 3], usize)>()) + self.sectors.len() * std::mem::size_of::<Blocks64>() + self.next.capacity() * 12
+        self.sectors.capacity() * std::mem::size_of::<([i32; 3], SectorBlocks)>()
+            + self.sectors.values().filter(|s| matches!(s, SectorBlocks::Mixed(_))).count() * std::mem::size_of::<Blocks64>()
+            + self.next.capacity() * std::mem::size_of::<[i32; 3]>()
+    }
+
+    /// Since when it has to know what the world changed: from when it was begun, until it is told.
+    pub(super) fn read_since(&self) -> Option<u64> {
+        (self.ask.is_none() && !self.sectors.is_empty()).then_some(self.edit_gen)
     }
 }
 
@@ -61,13 +75,17 @@ impl Bodies {
         }
     }
 
-    /// A box that was on its way up what it knew to be loose had to make room. The rest of it is asked about once there is
-    /// room again: a phone has two boxes, and a slab can go on in more.
+    /// A box known to be asked about something loose had to make room. What is left of it is asked about once there is room
+    /// again: a phone has two boxes, and a slab can go on in more.
     pub(super) fn ask_later(&mut self, at: [i32; 3], from_y: i32) {
-        if self.followed.len() < WAITS {
-            let mut rest = Followed::new(at.map(|v| v.div_euclid(support::BLOCK as i32)), self.ground.edit_gen, 0);
-            rest.ask = Some((at, from_y));
-            self.followed.push(rest);
+        let low = Self::far_low(at);
+        if let Some((_, from)) = self.followed.iter_mut().filter_map(|f| f.ask.as_mut()).find(|(at, _)| Self::far_low(*at) == low) {
+            *from = (*from).min(from_y);
+        } else if self.followed.len() < WAITS {
+            let from = at.map(|v| v.div_euclid(support::BLOCK as i32));
+            self.followed.push(Followed {
+                from, sectors: Map::default(), next: Vec::new(), lowest: from, box_: (from, from), edit_gen: self.ground.edit_gen, again: 0, ask: Some((at, from_y)),
+            });
         }
     }
 
@@ -78,10 +96,23 @@ impl Bodies {
             && let Some((k, (at, from_y))) = self.followed.iter().enumerate().find_map(|(k, f)| Some((k, f.ask?)))
         {
             self.followed.remove(k);
-            self.schedule_far_from(Self::far_low(at), at, 32, false, true, from_y);
+            let low = Self::far_low(at);
+            self.schedule_far_from(low, at, 32, false, true, from_y);
+            // Pushed out itself before it is done, it comes back here.
+            if let Some(f) = self.far.iter_mut().find(|f| f.low == low && !f.display_only) {
+                f.rest_at.get_or_insert(at);
+            }
+        }
+        // A phone holds the blocks of one thing at a time: not these beside a support job's or a wide box's.
+        if self.tier == Tier::Phone && (self.far_waits_for_support() || self.far.iter().any(|f| f.blocks.is_some() || f.found.is_some())) {
+            return false;
         }
         let Some(k) = self.followed.iter().position(|f| f.ask.is_none()) else { return false };
         let mut f = self.followed.remove(k);
+        if f.sectors.is_empty() {
+            // (It waited till now, and has read nothing.)
+            f.edit_gen = self.ground.edit_gen;
+        }
         let mut made = 0;
         let stands = loop {
             let Some(at) = f.next.pop() else { break false };
@@ -100,7 +131,11 @@ impl Bodies {
                 f.sectors.insert(key, sector);
             }
             let (i, bit) = Blocks64::bit(at);
-            let Some(sector) = f.sectors.get_mut(&key) else { break true };
+            let sector = match f.sectors.get_mut(&key) {
+                Some(SectorBlocks::Mixed(sector)) => sector,
+                Some(SectorBlocks::Air) => continue,
+                Some(SectorBlocks::Earth) | None => break true,
+            };
             if sector.earth[i] & bit != 0 {
                 break true;
             }
@@ -116,19 +151,23 @@ impl Bodies {
             // queued, so a block waits once.
             for by in [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1], [0, -1, 0]] {
                 let to: [i32; 3] = std::array::from_fn(|a| at[a] + by[a]);
-                if let Some(s) = f.sectors.get_mut(&to.map(|v| v.div_euclid(ACROSS as i32))) {
-                    let (i, bit) = Blocks64::bit(to);
-                    if s.earth[i] & bit == 0 && (s.built[i] & bit == 0 || s.seen[i] & bit != 0 || s.queued[i] & bit != 0) {
-                        continue;
+                match f.sectors.get_mut(&to.map(|v| v.div_euclid(ACROSS as i32))) {
+                    Some(SectorBlocks::Mixed(s)) => {
+                        let (i, bit) = Blocks64::bit(to);
+                        if s.earth[i] & bit == 0 && (s.built[i] & bit == 0 || s.seen[i] & bit != 0 || s.queued[i] & bit != 0) {
+                            continue;
+                        }
+                        s.queued[i] |= bit;
                     }
-                    s.queued[i] |= bit;
+                    Some(SectorBlocks::Air) => continue,
+                    Some(SectorBlocks::Earth) | None => {}
                 }
                 f.next.push(to);
             }
         };
         if !stands {
             // (Gone since, or nothing there: nothing to ask about.)
-            if !f.sectors.values().all(|s| s.seen.iter().all(|&w| w == 0)) {
+            if !f.sectors.values().all(|s| !matches!(s, SectorBlocks::Mixed(s) if s.seen.iter().any(|&w| w != 0))) {
                 f.ask = Some((f.lowest.map(|v| v * support::BLOCK as i32 + support::BLOCK as i32 / 2), i32::MIN));
                 f.sectors = Map::default();
                 f.next = Vec::new();
@@ -141,21 +180,27 @@ impl Bodies {
                 self.followed.push(Followed::new(f.from, self.ground.edit_gen, f.again + 1));
             }
         }
+        self.prune_ground_mutations();
         made > 0
     }
 
     /// One sector in blocks, and whether it took a full scan.
-    fn blocks_of(&mut self, key: [i32; 3]) -> (Box<Blocks64>, bool) {
+    fn blocks_of(&mut self, key: [i32; 3]) -> (SectorBlocks, bool) {
         let region = Region::new(key.map(|v| v * SIDE as i32), [ACROSS; 3]);
         let count = vec![0; region.cells.len()];
         let mut blocks = support::Blocks { region, count, by: support::BLOCK };
         let dense = self.ground.sample_sector_blocks4(key, 0, 0, 0, false, &mut blocks);
+        if blocks.count.iter().all(|&n| n == 0) {
+            let earth = blocks.region.cells.iter().filter(|&&k| support::is_ground(k)).count();
+            if earth == 0 { return (SectorBlocks::Air, dense); }
+            if earth == blocks.count.len() { return (SectorBlocks::Earth, dense); }
+        }
         let mut out = Box::new(Blocks64 { built: [0; 64], earth: [0; 64], seen: [0; 64], queued: [0; 64] });
         for (i, (&kind, &count)) in blocks.region.cells.iter().zip(&blocks.count).enumerate() {
             let bit = 1 << (i % 64);
             if count > 0 { out.built[i / 64] |= bit; }
             else if support::is_ground(kind) { out.earth[i / 64] |= bit; }
         }
-        (out, dense)
+        (SectorBlocks::Mixed(out), dense)
     }
 }

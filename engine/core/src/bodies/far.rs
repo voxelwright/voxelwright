@@ -469,9 +469,10 @@ impl Bodies {
                     hi[1] = lo[1] + snapped_dy;
                 }
             }
-            let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
             // A display pass only repeats what was let go, which its own later boxes do too.
+            // (Before `part` is made: what it is told with is not held beside that.)
             let hung = if job.display_only { Vec::new() } else { support::hung(&blocks, &loose, HUNG_MOST) };
+            let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
             let mut found = Found { blocks, loose, hung, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
             found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
@@ -772,7 +773,10 @@ impl Bodies {
         let mut broke: Vec<Run> = Vec::new();
         let emptied = |c: [i32; 3], kind: Kind, d2: i64| {
             if skinned {
-                broke.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 });
+                match broke.last_mut() {
+                    Some(r) if r.x1 == c[0] && r.y == c[1] && r.z == c[2] => r.x1 += 1,
+                    _ => broke.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }),
+                }
             }
             // Rubble holds nothing up.
             if !crate::kinds::rubble(kind) {
@@ -801,7 +805,9 @@ impl Bodies {
         let t1 = std::time::Instant::now();
         // Where it only just broke through a landmark, the skin of the far side is past its reach and has nothing behind it.
         let skin = self.skin_of(&broke);
-        self.change(skin);
+        drop(broke);
+        // (Not `change`, which would take the skin of the skin: a second cell of air, and what is drawn in it.)
+        self.change_only(skin);
         if !caught_seeds.is_empty() {
             self.go_up(&caught_seeds);
         }
@@ -939,7 +945,7 @@ impl Bodies {
         let _stage = crate::bodies::stats::stages::stage("tall far");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Tall);
         let _cause = anomalies::scope_cause(anomalies::CAUSE_TALL_FAR, 0, 0);
-        if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
+        if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty() || !self.followed.is_empty()) {
             return 0;
         }
         // Prioritize active upward collapse cascades over newly queued base scans so an ongoing collapse never pauses.
