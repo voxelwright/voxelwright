@@ -81,15 +81,61 @@ export type CharacterPlacement = 'skinned' | 'hidden'
 export const SELF_LIT_LIMBS = 13
 export const SELF_LIT_FLOATS = 4 + SELF_LIT_LIMBS * 8
 
+/** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
+export const PHONE_MAX_CHAR_MODELS = 8
+
+/** Inactivity/stall timeout (ms) for `.chr` fetches: aborts when zero headers/bytes arrive for this window, reset on headers and every non-empty chunk (#3252, #3286). */
+export const CHAR_FETCH_STALL_TIMEOUT_MS = 15_000
+
+/** Outer safety cap (ms) across a single `.chr` fetch+read so an adversarial trickle cannot hang forever while healthy 1.6 Mbps links (~56 s) finish cleanly (#3286). */
+export const CHAR_FETCH_MAX_TOTAL_MS = 180_000
+
+/** Default pack fetch inactivity/stall timeout (ms) on both phone and desktop (#3252, #3286). */
+export const DEFAULT_CHAR_FETCH_TIMEOUT_MS = CHAR_FETCH_STALL_TIMEOUT_MS
+
+export interface CharacterLoadOptions {
+  readonly force?: boolean
+  /** Optional inactivity/stall timeout (ms) for this load (reset on response headers and every non-empty chunk; defaults to `CHAR_FETCH_STALL_TIMEOUT_MS`, #3286). */
+  readonly timeoutMs?: number
+  /** Optional outer safety cap (ms) across the entire fetch+read (defaults to `CHAR_FETCH_MAX_TOTAL_MS`, #3286). */
+  readonly maxTotalMs?: number
+  /** Optional external abort signal for cancelling a load cleanly. */
+  readonly signal?: AbortSignal
+  /**
+   * Controls phone serialization via `withPhoneCharLoadSlot`:
+   * - `'full'` (default): holds the phone slot across fetch + decode + GPU upload.
+   * - `'decode-only'`: lets slow network fetches run without blocking backup/nearby downloads while still serializing CPU parse & GPU upload one pack at a time (#3286).
+   */
+  readonly slotMode?: 'full' | 'decode-only'
+}
+
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` when none is loaded/assigned yet. */
   avatarFor(p: Person): string | null
+  /** Resolves the preferred avatar id this `Person` wants to wear even before it has finished loading (#3286). */
+  preferredAvatarFor?(p: Person): string | null
+  /** Active clip donor slugs (`sfDonorSkins`) that `stepLoans` keeps pinned in GPU memory (#3286). */
+  donorSlugs?(): readonly string[]
+  /** Character ids currently downloading/decoding in-flight so preload budgeting never overshoots phone caps (#3286). */
+  inFlightIds?(): readonly string[]
+  /** Timestamp (`performance.now()`, ms) of the last response header or non-empty body chunk received for an in-flight load of `id`, or `null` if idle / no bytes yet (#3286). */
+  lastProgressAt?(id: string): number | null
+  /** True when any id in `ids` is currently in-flight and received headers or body bytes within the last `withinMs` ms (#3286). */
+  hasActiveProgress?(ids: readonly string[], withinMs: number): boolean
+  /** True when `p` has a loaded skin AND all clips required right now so `claim(p)` can draw skinned without declining (#3286). */
+  canDrawNow?(p: Person): boolean
+  /** Synchronously bakes immediately-needed borrowed clips (`phoneRead`, `sit`, `drive`, `walk`) for nearby spawn pedestrians behind the loader (#3286). */
+  prepareInitialClips?(people: readonly Person[]): void
   /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
-  load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
+  load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo>
   /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */
   loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
   /** Sets the local player's avatar (pass `null` to clear). */
   setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Pins a preloaded animated backup avatar so LRU eviction on phone never discards it during gameplay (#3286). */
+  setBackupAvatar?(avatarId: string | null): void
+  /** Overrides default pack fetch timeout (ms) for renderer-initiated loads such as clip donor loans (#3286). */
+  setFetchTimeoutMs?(ms: number): void
   /** The recordings the player's body can climb by (traverse.ts): empty until a character is equipped. */
   playerTakes(): Takes
   /** How often a shoe of the player's has come down so far: NaN while they are not drawn, or by clips that do not say. */

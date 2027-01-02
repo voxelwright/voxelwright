@@ -7,17 +7,20 @@
 //   3. All `'boot'` + `'first5m'` shaders/pipelines compiled + 2 hidden warmup frames + `onSubmittedWorkDone()` done.
 //   4. `play-hud`, `realm-ui`, and audio initialized.
 //
-// Distinguishes optional vs required subsystem failures (#1669):
+// Distinguishes optional vs required subsystem failures (#1669, #3286):
 //   - Optional failures (`street-furniture`, `mover-collision`, partial world sectors, `husk-warm`,
-//     `street-life`, `hero-warm`, `kept-cars`, `realm-ui`, `play-hud`, `audio`, `shader-provider:*`,
-//     `hidden-warmup-frames`, `gpu-work-done`) allow degraded playable startup with structured diagnostics and
-//     in-place `retry()` recovery.
-//   - Required failures (`main-tiles`, `survey`, empty/errored `world-sectors`, failed/incomplete `shaders` when not
-//     skipped) NEVER present false success (`stage = 'failed'`, `ready = false`, `dismissed = false`), preserve
-//     diagnostics, signal loader failure, and support in-place `retry()` recovery.
+//     `street-life`, `hero-warm`, `kept-cars`, `characters` when player is ready and only backup/nearby
+//     degraded, `realm-ui`, `play-hud`, `audio`, `shader-provider:*`, `hidden-warmup-frames`,
+//     `gpu-work-done`) allow degraded playable startup with structured diagnostics and in-place `retry()` recovery.
+//   - Required failures (`main-tiles`, `survey`, empty/errored `world-sectors`, `characters-player` when neither
+//     primary nor animated backup loaded, failed/incomplete `shaders` when not skipped) NEVER present false success
+//     (`stage = 'failed'`, `ready = false`, `dismissed = false`), preserve diagnostics, signal loader failure, and
+//     support in-place `retry()` recovery.
 //
 // Keeps shader/warmup hooks clean and modular (`ShaderWarmupProvider`) so `#1610` (`pipeline-registry.ts`) can plug
 // directly into the same `'boot'` + `'first5m'` gate without merge churn.
+import type { InitialPreloadStatus } from '../../../../../engine/page/avatar-api.ts'
+import { INITIAL_PRELOAD_SLOW_LINK_MAX_MS } from '../../../../../kits/characters/initial-preload.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { headway, STALL_MS } from './behind-loader.ts'
@@ -97,6 +100,17 @@ export interface BootGateSnapshot {
     readonly heroWarmReady: boolean
     readonly keptReady: boolean
   }
+  readonly characters: {
+    readonly ready: boolean
+    readonly playerReady: boolean
+    readonly backupReady: boolean
+    readonly nearbyReady: boolean
+    readonly usedBackupForPlayer: boolean
+    readonly rosterFallback: boolean
+    readonly playerAvatar: string | null
+    readonly backupAvatar: string | null
+    readonly preloadedNearby: readonly string[]
+  }
   readonly uiAudio: {
     readonly playHudReady: boolean
     readonly realmUiReady: boolean
@@ -112,6 +126,13 @@ export interface BootGateSnapshot {
     readonly targetWarmupFrames: number
     readonly gpuWorkDone: boolean
     readonly latePipelineCompiles: number
+  }
+  /** Per-stage elapsed wall times (ms) for Stage 1 (world), Stage 2 (fleet), character preload, and Stage 3 (shaders, #3286). */
+  readonly timingsMs: {
+    readonly world: number
+    readonly fleet: number
+    readonly characters: number
+    readonly shaders: number
   }
   readonly degraded: readonly string[]
   readonly requiredFailed: readonly string[]
@@ -149,6 +170,8 @@ export interface BootGateDeps {
   readonly ensureHeroWarm?: () => Promise<boolean>
   /** Optional kept/spawn cars placement readiness. */
   readonly ensureKeptCars?: () => Promise<boolean>
+  /** Optional initial character preload readiness (player, pinned animated backup, nearby pedestrians, #3286). */
+  readonly ensureCharactersReady?: () => Promise<InitialPreloadStatus | boolean>
   /** Awaits `realm-ui` and `play-hud` mounting. */
   readonly awaitUiReady: () => Promise<{ readonly realmUi: boolean; readonly playHud: boolean }>
   /** Whether audio is enabled (`query.get('sound') !== '0'`). */
@@ -183,6 +206,8 @@ export interface BootGateDeps {
   readonly stageTimeoutMs?: number
   /** Survey and main tile fetches share the streamed world budget. */
   readonly worldTimeoutMs?: number
+  /** Outer safety cap (ms) for initial character preload; allows healthy slow links (1.6–4 Mbps) to finish while `ensureCharactersReady` bounds true stalls (#3286). */
+  readonly charactersTimeoutMs?: number
   readonly shaderTimeoutMs?: number
   /**
    * Whether the city can be drawn with the shaders made so far. Then a slow or failed warmup opens the game with the
@@ -284,6 +309,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   const stallMs = Math.max(500, deps.stallMs ?? STALL_MS)
   const stageTimeoutMs = Math.max(2000, deps.stageTimeoutMs ?? 30_000)
   const worldTimeoutMs = deps.worldTimeoutMs ?? stageTimeoutMs
+  const charactersTimeoutMs = deps.charactersTimeoutMs ?? Math.max(stageTimeoutMs, INITIAL_PRELOAD_SLOW_LINK_MAX_MS + 15_000)
   const pollMs = Math.max(5, deps.pollMs ?? 40)
 
   const providers = new Map<string, ShaderWarmupProvider>()
@@ -317,6 +343,16 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   let heroWarmReady = !deps.enabled
   let keptReady = !deps.enabled
 
+  let charactersReady = !deps.enabled || !deps.ensureCharactersReady
+  let charPlayerReady = charactersReady
+  let charBackupReady = charactersReady
+  let charNearbyReady = charactersReady
+  let charUsedBackup = false
+  let charRosterFallback = false
+  let charPlayerAvatar: string | null = null
+  let charBackupAvatar: string | null = null
+  let charPreloadedNearby: readonly string[] = []
+
   let playHudReady = !deps.enabled
   let realmUiReady = !deps.enabled
   let audioReady = !deps.enabled || !deps.soundEnabled
@@ -325,6 +361,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   let hiddenWarmupFramesDone = 0
   let gpuWorkDone = !deps.enabled
   let pipelinesSealed = !deps.enabled
+
+  let worldStageMs = 0
+  let fleetStageMs = 0
+  let charactersStageMs = 0
+  let shadersStageMs = 0
 
   let runPromise: Promise<BootGateSnapshot> | null = null
   let inFlight = false
@@ -411,6 +452,17 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         heroWarmReady,
         keptReady,
       },
+      characters: {
+        ready: charactersReady,
+        playerReady: charPlayerReady,
+        backupReady: charBackupReady,
+        nearbyReady: charNearbyReady,
+        usedBackupForPlayer: charUsedBackup,
+        rosterFallback: charRosterFallback,
+        playerAvatar: charPlayerAvatar,
+        backupAvatar: charBackupAvatar,
+        preloadedNearby: charPreloadedNearby.slice(),
+      },
       uiAudio: {
         playHudReady,
         realmUiReady,
@@ -426,6 +478,12 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         targetWarmupFrames,
         gpuWorkDone,
         latePipelineCompiles: st.latePipelineCompiles + extraLateCompiles(),
+      },
+      timingsMs: {
+        world: Math.round(worldStageMs),
+        fleet: Math.round(fleetStageMs),
+        characters: Math.round(charactersStageMs),
+        shaders: Math.round(shadersStageMs),
       },
       degraded: degraded.slice(),
       requiredFailed: requiredFailed.slice(),
@@ -456,6 +514,15 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
     streetReady = false
     heroWarmReady = false
     keptReady = false
+    charactersReady = !deps.ensureCharactersReady
+    charPlayerReady = charactersReady
+    charBackupReady = charactersReady
+    charNearbyReady = charactersReady
+    charUsedBackup = false
+    charRosterFallback = false
+    charPlayerAvatar = null
+    charBackupAvatar = null
+    charPreloadedNearby = []
     playHudReady = false
     realmUiReady = false
     audioReady = !deps.soundEnabled
@@ -463,6 +530,10 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
     hiddenWarmupFramesDone = 0
     gpuWorkDone = false
     pipelinesSealed = false
+    worldStageMs = 0
+    fleetStageMs = 0
+    charactersStageMs = 0
+    shadersStageMs = 0
   }
 
   const surfaceRequiredFailure = (snap: BootGateSnapshot) => {
@@ -716,6 +787,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       // ── Stage 1: World & Collision ──────────────────────────────────────────
       const needStage1 = !onlyFailed || !sectorsDone || !surveyReady || !mainTilesReady || !furnitureReady || !moverCollisionReady
       if (needStage1) {
+        const stage1T0 = performance.now()
         clearNote('world-sectors-stalled')
         clearNote('world-sectors-timeout')
         clearNote('world-sectors-empty')
@@ -828,6 +900,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           deps.loader.stageProgress('world', 1)
           deps.loader.step('world')
         }
+        worldStageMs = performance.now() - stage1T0
       }
 
       // If Stage 1 failed a required pillar, stop immediately — never advance to Fleet/Shaders or fake success.
@@ -844,27 +917,103 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         return snap
       }
 
-      // ── Stage 2: Fleet Meshes (plus UI & Audio init) ────────────────────────
-      const needStage2 = !onlyFailed || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
+      // ── Stage 2: Fleet Meshes, Initial Characters, UI & Audio ───────────────
+      const startCharacters = (): Promise<boolean> => {
+        if (!deps.ensureCharactersReady) {
+          charactersReady = true
+          charPlayerReady = true
+          charBackupReady = true
+          charNearbyReady = true
+          return Promise.resolve(true)
+        }
+        clearNote('characters')
+        clearNote('characters-player')
+        const charT0 = performance.now()
+        return settleWithTimeout(() => deps.ensureCharactersReady!(), charactersTimeoutMs).then((res) => {
+          if (myAttempt !== attempt) return false
+          charactersStageMs = performance.now() - charT0
+          if (res.status === 'ok') {
+            const val = res.value
+            if (typeof val === 'boolean') {
+              charactersReady = val
+              charPlayerReady = val
+              charBackupReady = val
+              charNearbyReady = val
+              if (!val) recordFailure('characters-player', 'fleet-meshes', 'required', 'false', 'player character preload returned false')
+              return val
+            }
+            charactersReady = val.ready
+            charPlayerReady = val.playerReady
+            charBackupReady = val.backupReady
+            charNearbyReady = val.nearbyReady
+            charUsedBackup = val.usedBackupForPlayer
+            charRosterFallback = val.rosterFallback
+            charPlayerAvatar = val.playerAvatar
+            charBackupAvatar = val.backupAvatar
+            charPreloadedNearby = val.preloadedNearby.slice()
+            if (!val.playerReady) {
+              // Neither primary player nor animated backup loaded: required failure so the bounded Retry screen
+              // appears instead of dismissing the loader into invisible gameplay (#3286).
+              recordFailure(
+                'characters-player',
+                'fleet-meshes',
+                'required',
+                val.timedOut ? 'timeout' : 'false',
+                'player character and animated backup failed to load',
+              )
+            } else if (!val.ready) {
+              const missing = [
+                !val.backupReady ? 'backup' : null,
+                !val.nearbyReady ? 'nearby-pedestrians' : null,
+              ].filter(Boolean).join(', ')
+              recordFailure(
+                'characters',
+                'fleet-meshes',
+                'optional',
+                val.timedOut ? 'timeout' : 'false',
+                `initial character preload incomplete (${missing || 'unknown'})`,
+              )
+            }
+            return val.ready
+          }
+          charactersReady = false
+          const msg = formatSettleFailure('characters', res)
+          if (!charPlayerReady) {
+            recordFailure('characters-player', 'fleet-meshes', 'required', res.status, msg)
+          } else {
+            recordFailure('characters', 'fleet-meshes', 'optional', res.status, msg)
+          }
+          return false
+        })
+      }
+
+      const needStage2 = !onlyFailed || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !charactersReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
       if (!deps.isStopped?.() && needStage2) {
+        const stage2T0 = performance.now()
         stage = 'fleet-meshes'
         deps.loader.stageProgress('fleet', 0, 'Loading vehicles', stageTimeoutMs)
+        // Phase 1 character preload (player, backup, manifest) already started in parallel at boot; wait on `streetP`
+        // so Phase 2 also samples and preloads the exact nearby pedestrians spawned around the final spawn view (#3286).
+        const charactersP = charactersReady ? Promise.resolve(true) : streetP.then(() => startCharacters())
         const fleetItems = [
-          () => (huskWarmReady ? 0.35 : 0),
-          () => (streetReady ? 0.25 : 0),
-          () => (heroWarmReady ? 0.15 : 0),
+          () => (huskWarmReady ? 0.30 : 0),
+          () => (streetReady ? 0.22 : 0),
+          () => (heroWarmReady ? 0.12 : 0),
           () => (keptReady ? 0.05 : 0),
-          () => (realmUiReady && playHudReady ? 0.12 : 0),
-          () => (audioReady ? 0.08 : 0),
+          () => (charactersReady ? 0.15 : 0),
+          () => (realmUiReady && playHudReady ? 0.10 : 0),
+          () => (audioReady ? 0.06 : 0),
         ]
         const reportFleet = () => {
           let sum = 0
           for (let i = 0; i < fleetItems.length; i++) sum += fleetItems[i]()
           const detail = !huskWarmReady || !heroWarmReady || !keptReady ? 'Loading vehicles'
-            : !streetReady ? 'Preparing traffic' : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
+            : !streetReady ? 'Preparing traffic'
+            : !charactersReady ? 'Loading characters'
+            : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
           deps.loader.stageProgress('fleet', Math.min(0.99, sum), detail)
         }
-        const stage2All = Promise.all([huskWarmP, streetP, heroWarmP, keptP, uiP, audioP])
+        const stage2All = Promise.all([huskWarmP, streetP, heroWarmP, keptP, charactersP, uiP, audioP])
         let stage2Settled = false
         void stage2All.finally(() => { stage2Settled = true })
         while (!stage2Settled && !deps.isStopped?.()) {
@@ -873,9 +1022,24 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         }
         if (!deps.isStopped?.()) {
           await stage2All
-          deps.loader.stageProgress('fleet', 1)
-          deps.loader.step('fleet')
+          if (!requiredFailed.includes('characters-player')) {
+            deps.loader.stageProgress('fleet', 1)
+            deps.loader.step('fleet')
+          }
         }
+        fleetStageMs = performance.now() - stage2T0
+      }
+
+      // If Stage 2 failed a required pillar (e.g. neither primary player nor animated backup loaded), stop cleanly
+      // and surface the bounded Retry UI rather than dismissing into invisible play (#3286).
+      if (!deps.isStopped?.() && requiredFailed.includes('characters-player')) {
+        stage = 'failed'
+        ready = false
+        failed = true
+        failedAtMs = performance.now()
+        const snap = snapshot()
+        surfaceRequiredFailure(snap)
+        return snap
       }
 
       // ── Stage 3: Shaders & Warmup (+ 2 hidden warmup frames) ────────────────
@@ -885,6 +1049,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       })
       const needStage3 = !onlyFailed || !bootAndFirst5mReady || pendingProviders.length > 0 || hiddenWarmupFramesDone < targetWarmupFrames || !gpuWorkDone || !pipelinesSealed
       if (!deps.isStopped?.() && needStage3) {
+        const stage3T0 = performance.now()
         stage = 'shaders-warmup'
         // The paced compiler reports its own manifest. Frames and queue drain are separate work.
         const shaderTimeoutMs = deps.shaderTimeoutMs ?? stageTimeoutMs
@@ -987,6 +1152,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           pipelinesSealed = true
           deps.loader.step('shaders')
         }
+        shadersStageMs = performance.now() - stage3T0
       }
 
       if (deps.isStopped?.()) {

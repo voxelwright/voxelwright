@@ -64,8 +64,8 @@ export { GI_PROBE_CONE_TAN, GI_PROBE_HEIGHT, GI_PROBE_FACES, CHAR_SHADOW_WGSL, C
 
 /** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
 export const PHONE_MAX_CHAR_TEX = 512
-/** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
-export const PHONE_MAX_CHAR_MODELS = 8
+/** Uncompressed GPU buffer+texture budget (bytes) for cached phone character models, keeping total character VRAM <= 35 MB even with a pinned animated backup (#544, #3286). */
+const PHONE_MAX_CHAR_VRAM_BYTES = 32 * 1024 * 1024
 /** Frames a character model must be un-drawn before idle LRU eviction on phone (~1 s at 60 fps). */
 const IDLE_EVICT_FRAMES = 60
 /** Frames an evicted resident skin waits before reloading, avoiding boundary reload/evict thrash (#544). */
@@ -511,6 +511,7 @@ interface GpuCharacterModel {
   readonly materials: GpuMaterial[]
   readonly uploadMs: number
   readonly bytes: number
+  readonly gpuBytes: number
 }
 
 interface QueuedDraw {
@@ -528,7 +529,19 @@ interface QueuedDraw {
 }
 
 const NO_TAKES = {}
-import { SELF_LIT_FLOATS, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+import {
+  CHAR_FETCH_MAX_TOTAL_MS,
+  CHAR_FETCH_STALL_TIMEOUT_MS,
+  DEFAULT_CHAR_FETCH_TIMEOUT_MS,
+  PHONE_MAX_CHAR_MODELS,
+  SELF_LIT_FLOATS,
+  type CharacterLoadOptions,
+  type CharacterModelInfo,
+  type CharacterRendererStats,
+  type CharacterPlacement,
+  type CharacterRenderer as Renderer,
+} from '../../engine/page/character-renderer.ts'
+export { CHAR_FETCH_MAX_TOTAL_MS, CHAR_FETCH_STALL_TIMEOUT_MS, DEFAULT_CHAR_FETCH_TIMEOUT_MS, PHONE_MAX_CHAR_MODELS }
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -1093,6 +1106,13 @@ export function createCharacterRenderer(
 ): CharacterRenderer {
   const models = new Map<string, GpuCharacterModel>()
   const loading = new Map<string, Promise<CharacterModelInfo>>()
+  /** Loads that hold the phone fetch slot (default `'full'` mode); `'decode-only'` background player fetches must not block `claim()` resident streaming (#3286). */
+  const blockingLoads = new Set<string>()
+  /** Active per-fetch AbortControllers aborted immediately on `destroy()` (e.g. `rebindGpu()` mid-slow-download, #3286). */
+  const activeFetches = new Set<AbortController>()
+  /** Last `performance.now()` timestamp when response headers or a non-empty chunk arrived for an in-flight load (#3286). */
+  const lastProgressById = new Map<string, number>()
+  let destroyed = false
   const animInstances = new Map<number, CharacterAnimInstance>()
   const npcMap = new Map<number, string>()
   const npcClips = new Map<number, CharacterClipOverride>()
@@ -1106,6 +1126,8 @@ export function createCharacterRenderer(
   const maxTexSide = () => rendererOpts?.maxTextureSide ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_TEX : Infinity)
 
   let playerAvatarId: string | null = null
+  let backupAvatarId: string | null = null
+  let fetchTimeoutMs = CHAR_FETCH_STALL_TIMEOUT_MS
   let playerEquip = 0
   let npcDefaultId: string | null = null
   let ownSeed = NaN
@@ -1605,18 +1627,25 @@ export function createCharacterRenderer(
   }
 
   function isPinnedModel(id: string, protectId?: string): boolean {
-    if (id === protectId || id === playerAvatarId || id === npcDefaultId) return true
+    if (id === protectId || id === playerAvatarId || id === backupAvatarId || id === npcDefaultId) return true
     if (donorSlugs().includes(id)) return true
     for (const assigned of npcMap.values()) if (assigned === id) return true
     return frameNo - (chosen.get(id) ?? -Infinity) < CHOSEN_KEPT_FRAMES
   }
 
-  /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` (phones, #544). */
+  /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` or phone VRAM budget (#544, #3286). */
   function evictIdleModels(protectId?: string): void {
     const cap = maxModelsCap()
-    if (!Number.isFinite(cap) || models.size <= cap) return
+    if (!Number.isFinite(cap)) return
+    const vramCap = PHONE_MAX_CHAR_VRAM_BYTES
+    const totalGpuBytes = (): number => {
+      let sum = 0
+      for (const m of models.values()) sum += m.gpuBytes
+      return sum
+    }
+    if (models.size <= cap && totalGpuBytes() <= vramCap) return
     const hardOver = protectId !== undefined && models.size > cap + 2
-    while (models.size > cap) {
+    while (models.size > cap || totalGpuBytes() > vramCap) {
       let victim: GpuCharacterModel | null = null
       for (const m of models.values()) {
         if (isPinnedModel(m.id, protectId)) continue
@@ -1709,6 +1738,7 @@ export function createCharacterRenderer(
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
+    let uploadedTexBytes = 0
     const imgViews = new Map<string, GPUTextureView>()
     const textures: GPUTexture[] = []
     let scopeOpen = false
@@ -1733,6 +1763,9 @@ export function createCharacterRenderer(
         const dec = await mipPicture({ bytes: img.bytes, mimeType: img.mimeType, maxSide: side })
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
+          for (let lvl = 0; lvl < dec.bitmaps.length; lvl++) {
+            uploadedTexBytes += Math.max(1, dec.width >> lvl) * Math.max(1, dec.height >> lvl) * 4
+          }
           createdTextures.push(tex)
           textures.push(tex)
           imgViews.set(key, tex.createView())
@@ -1859,6 +1892,7 @@ export function createCharacterRenderer(
       }
     }
 
+    const uploadedBufBytes = createdBuffers.reduce((sum, b) => sum + (b.size ?? 0), 0)
     const slimAsset = shedUploadedCpuBuffers(asset, keepSource)
     const loaded: GpuCharacterModel = {
       id,
@@ -1880,6 +1914,7 @@ export function createCharacterRenderer(
       materials,
       uploadMs: Math.round(performance.now() - t0),
       bytes,
+      gpuBytes: uploadedBufBytes + uploadedTexBytes,
       borrowFor: 0,
       needsActions: false,
       borrowKeys: [],
@@ -2028,38 +2063,191 @@ export function createCharacterRenderer(
     } finally { model.supplement = undefined }
   }
 
-  async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
+  async function load(nameOrUrl: string, opts?: CharacterLoadOptions): Promise<CharacterModelInfo> {
+    if (destroyed) throw new DOMException('character renderer destroyed', 'AbortError')
     const { id, url } = resolveCharacterUrl(nameOrUrl)
     const force = Boolean(opts?.force) || /[?&]v=/.test(url)
+    const extSignal = opts?.signal
+
     if (!force) {
       const cached = models.get(id)
       if (cached) return modelInfo(cached)
       const inflight = loading.get(id)
-      if (inflight) return inflight
+      if (inflight) {
+        if (!extSignal) return inflight
+        return new Promise<CharacterModelInfo>((resolve, reject) => {
+          if (extSignal.aborted) { reject(extSignal.reason); return }
+          const onAbort = () => reject(extSignal.reason)
+          extSignal.addEventListener('abort', onAbort, { once: true })
+          inflight.then(
+            (val) => { extSignal.removeEventListener('abort', onAbort); resolve(val) },
+            (err) => { extSignal.removeEventListener('abort', onAbort); reject(err) },
+          )
+        })
+      }
     }
+
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
-    let job!: Promise<CharacterModelInfo>
-    job = withPhoneCharLoadSlot(async () => {
+    const decodeOnly = opts?.slotMode === 'decode-only'
+    const stallTimeoutMs = opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : fetchTimeoutMs
+    const maxTotalMs = opts?.maxTotalMs !== undefined && Number.isFinite(opts.maxTotalMs) && opts.maxTotalMs > 0
+      ? opts.maxTotalMs
+      : Math.max(CHAR_FETCH_MAX_TOTAL_MS, stallTimeoutMs)
+
+    const fetchCtrl = new AbortController()
+    activeFetches.add(fetchCtrl)
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    const clearStallTimer = () => {
+      if (stallTimer !== null) {
+        clearTimeout(stallTimer)
+        stallTimer = null
+      }
+    }
+    const armStallTimer = () => {
+      clearStallTimer()
+      if (fetchCtrl.signal.aborted) return
+      stallTimer = setTimeout(() => {
+        stallTimer = null
+        fetchCtrl.abort(new DOMException(`character fetch timed out after ${stallTimeoutMs} ms: ${url}`, 'TimeoutError'))
+      }, stallTimeoutMs)
+    }
+    const recordProgress = () => {
+      lastProgressById.set(id, performance.now())
+    }
+
+    const makeFetchSignal = (): AbortSignal => {
+      const fetchSignals: AbortSignal[] = [fetchCtrl.signal]
+      if (extSignal) fetchSignals.push(extSignal)
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        // Generous outer safety cap across fetch+read so an adversarial trickle cannot hang forever
+        // while healthy 1.6 Mbps links finish cleanly in ~56 s (#3252, #3286).
+        fetchSignals.push(AbortSignal.timeout(maxTotalMs))
+      }
+      return fetchSignals.length === 1 ? fetchSignals[0] : AbortSignal.any(fetchSignals)
+    }
+
+    const fetchPackBuffer = async (fetchSignal: AbortSignal): Promise<ArrayBuffer> => {
+      armStallTimer()
       try {
+        const res = await fetch(fetchUrl, { signal: fetchSignal, cache: force ? 'no-store' : 'default' })
+        if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
+        // Headers arrived: mark progress and reset inactivity stall timer (#3286).
+        recordProgress()
+        armStallTimer()
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader()
+          const onAbort = () => { void reader.cancel(fetchSignal.reason).catch(() => {}) }
+          if (fetchSignal.aborted) {
+            onAbort()
+            throw fetchSignal.reason
+          }
+          fetchSignal.addEventListener('abort', onAbort, { once: true })
+          try {
+            const chunks: Uint8Array[] = []
+            let totalBytes = 0
+            for (;;) {
+              fetchSignal.throwIfAborted()
+              const { done, value } = await reader.read()
+              fetchSignal.throwIfAborted()
+              if (done) break
+              if (value && value.byteLength > 0) {
+                chunks.push(value)
+                totalBytes += value.byteLength
+                recordProgress()
+                armStallTimer()
+              }
+            }
+            fetchSignal.throwIfAborted()
+            if (
+              chunks.length === 1 &&
+              chunks[0].byteOffset === 0 &&
+              chunks[0].byteLength === chunks[0].buffer.byteLength &&
+              chunks[0].buffer instanceof ArrayBuffer
+            ) {
+              return chunks[0].buffer
+            }
+            const merged = new Uint8Array(totalBytes)
+            let offset = 0
+            for (let i = 0; i < chunks.length; i++) {
+              merged.set(chunks[i], offset)
+              offset += chunks[i].byteLength
+            }
+            return merged.buffer
+          } finally {
+            fetchSignal.removeEventListener('abort', onAbort)
+            try { reader.releaseLock() } catch { /* already released */ }
+          }
+        }
+        const buf = await res.arrayBuffer()
+        fetchCtrl.signal.throwIfAborted()
+        extSignal?.throwIfAborted()
+        recordProgress()
+        return buf
+      } finally {
+        clearStallTimer()
+      }
+    }
+
+    const parseAndUpload = async (buf: ArrayBuffer): Promise<CharacterModelInfo> => {
+      if (destroyed) {
+        releaseBuffer(buf)
+        throw new DOMException('character renderer destroyed', 'AbortError')
+      }
+      recordProgress()
+      const asset = parseCharacterAuto(buf, { name: id, source: url })
+      const byteLength = buf.byteLength
+      releaseBuffer(buf)
+      const uploaded = await uploadAsset(id, asset, byteLength)
+      failedDonors.delete(id)
+      return uploaded
+    }
+
+    let job!: Promise<CharacterModelInfo>
+    const runLoad = async (): Promise<CharacterModelInfo> => {
+      const slotSignal = extSignal ? AbortSignal.any([fetchCtrl.signal, extSignal]) : fetchCtrl.signal
+      if (decodeOnly) {
+        const fetchSignal = makeFetchSignal()
+        const buf = await fetchPackBuffer(fetchSignal)
+        const discard = () => releaseBuffer(buf)
+        fetchSignal.addEventListener('abort', discard, { once: true })
+        try {
+          return await withPhoneCharLoadSlot(async () => {
+            if (destroyed) { discard(); throw new DOMException('character renderer destroyed', 'AbortError') }
+            if (!force) {
+              const cached = models.get(id)
+              if (cached) { discard(); return modelInfo(cached) }
+            }
+            return await parseAndUpload(buf)
+          }, fetchSignal)
+        } finally {
+          fetchSignal.removeEventListener('abort', discard)
+          discard()
+        }
+      }
+      return await withPhoneCharLoadSlot(async () => {
+        if (destroyed) throw new DOMException('character renderer destroyed', 'AbortError')
         if (!force) {
           const cached = models.get(id)
           if (cached) return modelInfo(cached)
         }
-        // The phone has one slot for all bodies. Bound the fetch through
-        // arrayBuffer() so a stalled response cannot keep the slot forever.
-        const signal = DEVICE === 'phone' ? AbortSignal.timeout(60_000) : undefined
-        const res = await fetch(fetchUrl, { signal, cache: force ? 'no-store' : 'default' })
-        if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
-        const buf = await res.arrayBuffer()
-        const asset = parseCharacterAuto(buf, { name: id, source: url })
-        const byteLength = buf.byteLength
-        releaseBuffer(buf)
-        return await uploadAsset(id, asset, byteLength)
-      } catch (e) {
-        lastError = e instanceof Error ? e.message : String(e)
-        throw e
-      } finally {
-        if (loading.get(id) === job) loading.delete(id)
+        const buf = await fetchPackBuffer(makeFetchSignal())
+        return await parseAndUpload(buf)
+      }, slotSignal)
+    }
+    if (!decodeOnly) blockingLoads.add(id)
+    job = runLoad().catch((e: unknown) => {
+      if (donorSlugs().includes(id)) failedDonors.add(id)
+      lastError = e instanceof Error ? e.message : String(e)
+      throw e
+    }).finally(() => {
+      clearStallTimer()
+      activeFetches.delete(fetchCtrl)
+      if (loading.get(id) === job) {
+        loading.delete(id)
+        blockingLoads.delete(id)
+        lastProgressById.delete(id)
       }
     })
     loading.set(id, job)
@@ -2118,6 +2306,13 @@ export function createCharacterRenderer(
   /** Whether the city's people are here with the player's default body among them (it lends them clips, so it is never let go). */
   const defaultBody = (): boolean => residentRoster.length > 0 && models.has(SF_PLAYER_SKIN)
 
+  function hasEvictableIdleModel(): boolean {
+    for (const m of models.values()) {
+      if (!isPinnedModel(m.id) && frameNo - m.lastUsedFrame >= IDLE_EVICT_FRAMES) return true
+    }
+    return false
+  }
+
   function skinFor(p: Person): string | undefined {
     // The body they chose, or the player's default while it is not to be had: never someone else's.
     if (p.avatar) {
@@ -2125,15 +2320,78 @@ export function createCharacterRenderer(
       if (defaultBody()) return SF_PLAYER_SKIN
     }
     const own = sfAvatar(p)
-    // (Where models are few, a street whose people would load one more than there is room for beside the bodies people
-    // chose goes in those that are here.)
-    const full = chosen.size > 0 && models.size >= maxModelsCap()
+    // Where models are capped (phones), count both resident models and in-flight loads against `maxModelsCap()`
+    // so concurrent boot/claim loads never overshoot `PHONE_MAX_CHAR_MODELS` (8) before idle eviction kicks in (#544, #3286).
+    const cap = maxModelsCap()
+    const atCap = Number.isFinite(cap) && (models.size + loading.size) >= cap
+    const full = atCap && (chosen.size > 0 || !hasEvictableIdleModel())
     if (own && usable(own) && (models.has(own) || !full)) return own
     if (!own && !p.avatar) return undefined
-    // A roster skin already loaded first, so they are drawn now; else the first that may still load.
-    for (const slug of residentRoster) if (models.has(slug)) return slug
+    // Pick deterministically among already-loaded resident skins so nearby pedestrians render immediately without exceeding cap (#3286).
+    const loadedResidents: string[] = []
+    for (const slug of residentRoster) if (models.has(slug)) loadedResidents.push(slug)
+    if (loadedResidents.length > 0) {
+      return loadedResidents[Math.floor(chance(p.seed, 1037) * loadedResidents.length)]
+    }
     for (const slug of residentRoster) if (!failedResidentLoads.has(slug)) return slug
     return undefined
+  }
+
+  function canDrawNow(p: Person): boolean {
+    const id = avatarFor(p)
+    if (!id) return false
+    const model = models.get(id)
+    if (!model) return false
+    if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return false
+    if (!p.own) {
+      const clips = model.asset.clipAliases
+      if (p.inCar && clips.drive === undefined) return false
+      if (p.move?.move === NAMED.sit && clips.sit === undefined) return false
+      if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return false
+      if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) return false
+    }
+    return true
+  }
+
+  function prepareInitialClips(nearbyPeople: readonly Person[]): void {
+    const donorAssets: CharacterAsset[] = []
+    const seenDonors = new Set<string>()
+    for (const slug of donorSlugs()) {
+      const m = models.get(slug)
+      if (m && !seenDonors.has(slug)) { seenDonors.add(slug); donorAssets.push(m.asset) }
+    }
+    if (backupAvatarId && !seenDonors.has(backupAvatarId)) {
+      const bm = models.get(backupAvatarId)
+      if (bm) { seenDonors.add(backupAvatarId); donorAssets.push(bm.asset) }
+    }
+    if (donorAssets.length === 0) return
+    const neededByModel = new Map<GpuCharacterModel, Set<CanonicalClipKey>>()
+    for (const p of nearbyPeople) {
+      if (p.own) continue
+      const id = avatarFor(p)
+      if (!id) continue
+      const model = models.get(id)
+      if (!model) continue
+      const clips = model.asset.clipAliases
+      const addKey = (k: CanonicalClipKey) => {
+        if (clips[k] !== undefined || !canBorrow(model.asset, k)) return
+        let set = neededByModel.get(model)
+        if (!set) { set = new Set(); neededByModel.set(model, set) }
+        set.add(k)
+      }
+      if (p.inCar) addKey('drive')
+      if (p.move?.move === NAMED.sit) addKey('sit')
+      if ((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) addKey('phoneRead')
+      if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) {
+        addKey('getUpProne')
+        addKey('fall')
+      }
+      if (!p.inCar && clips.walk === undefined) addKey('walk')
+    }
+    for (const [model, keys] of neededByModel) {
+      const ready = borrowClips(model.asset, donorAssets, [...keys])
+      if (ready !== model.asset) model.asset = ready
+    }
   }
 
   function avatarFor(p: Person): string | null {
@@ -2149,8 +2407,36 @@ export function createCharacterRenderer(
     return p.avatar && defaultBody() ? SF_PLAYER_SKIN : null
   }
 
+  function preferredAvatarFor(p: Person): string | null {
+    if (!p.avatar) {
+      if (p.own) return playerAvatarId
+      const assigned = npcMap.get(p.seed)
+      if (assigned) return assigned
+      if (npcDefaultId) return npcDefaultId
+    }
+    if (p.avatar) return p.avatar
+    return sfAvatar(p) ?? null
+  }
+
   return {
     avatarFor,
+    preferredAvatarFor,
+    donorSlugs,
+    inFlightIds: () => [...loading.keys()],
+    lastProgressAt: (id) => (loading.has(id) ? (lastProgressById.get(id) ?? null) : null),
+    hasActiveProgress: (ids, withinMs) => {
+      if (!(withinMs > 0)) return false
+      const now = performance.now()
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i]
+        if (!loading.has(id)) continue
+        const last = lastProgressById.get(id)
+        if (last !== undefined && now - last < withinMs) return true
+      }
+      return false
+    },
+    canDrawNow,
+    prepareInitialClips,
     load,
     loadBuffer,
     async setPlayerAvatar(nameOrUrl, opts) {
@@ -2169,6 +2455,12 @@ export function createCharacterRenderer(
       const m = models.get(id)
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
+    },
+    setBackupAvatar(avatarId) {
+      backupAvatarId = avatarId ? resolveCharacterUrl(avatarId).id : null
+    },
+    setFetchTimeoutMs(ms) {
+      if (Number.isFinite(ms) && ms > 0) fetchTimeoutMs = ms
     },
     playerTreads: () => playerInst?.matched && frameNo - playerDrawn <= 1 ? playerInst.treads : NaN,
     playerTakes() {
@@ -2256,7 +2548,9 @@ export function createCharacterRenderer(
       const id = avatarFor(p)
       // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
       const want = p.own || (id && (!p.avatar || id === p.avatar)) ? undefined : skinFor(p)
-      if (want && want !== id && loading.size === 0 && !failedResidentLoads.has(want)) {
+      const cap = maxModelsCap()
+      const hasRoom = !Number.isFinite(cap) || (models.size + loading.size) < cap || hasEvictableIdleModel()
+      if (want && want !== id && hasRoom && blockingLoads.size === 0 && !loading.has(want) && !failedResidentLoads.has(want)) {
         // (A player's own body is tried again in a while: a line that failed once must not leave them in the default one for good.
         // If every skin in the resident roster failed transiently with none loaded, retry the roster after the same cooldown (#3252).)
         const theirs = want === p.avatar
@@ -2737,6 +3031,7 @@ export function createCharacterRenderer(
         destroyModel(m)
         models.delete(id)
         if (playerAvatarId === id) playerAvatarId = null
+        if (backupAvatarId === id) backupAvatarId = null
         if (npcDefaultId === id) npcDefaultId = null
         for (const [seed, aid] of npcMap) if (aid === id) npcMap.delete(seed)
         for (const [seed, ai] of animInstances) if (ai.asset === m.asset) animInstances.delete(seed)
@@ -2747,10 +3042,18 @@ export function createCharacterRenderer(
         npcMap.clear()
         evictedUntil.clear()
         playerAvatarId = null
+        backupAvatarId = null
         npcDefaultId = null
       }
     },
     destroy() {
+      destroyed = true
+      for (const ac of activeFetches) {
+        ac.abort(new DOMException('character renderer destroyed', 'AbortError'))
+      }
+      activeFetches.clear()
+      lastProgressById.clear()
+      blockingLoads.clear()
       for (const m of models.values()) destroyModel(m)
       models.clear()
       loading.clear()
@@ -2759,6 +3062,7 @@ export function createCharacterRenderer(
       npcClips.clear()
       evictedUntil.clear()
       playerAvatarId = null
+      backupAvatarId = null
       npcDefaultId = null
       worldGroupCache = null
       shadowGroupCache = null
