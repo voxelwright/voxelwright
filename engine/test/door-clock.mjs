@@ -42,7 +42,10 @@ async function joined({ history = 1440, speed = 1250, each = 75, up = () => 0, d
   function host(c, m) {
     m = JSON.parse(m)
     if (m.ping !== undefined) { if (deaf-- > 0) return; return tell(ch.ctl, JSON.stringify({ pong: m.ping, ...(says ? { at: Math.round(server()) } : {}) }), 60) }
-    if (c !== ch.up || !m.p.endsWith('/stream?from=0')) return
+    if (c !== ch.up) return
+    // (The page may also ask for `packed=1`, as it does where it can unpack. A host need not pack: every frame says what it is.)
+    const asked = new URL(m.p, 'http://host')
+    if (!asked.pathname.endsWith('/stream') || asked.searchParams.get('from') !== '0') return
     const stamp = frame(NOW, Math.ceil(history / 16), Buffer.from(Float64Array.of(server()).buffer))
     tell(ch.up, JSON.stringify({ n: m.n, s: 200, stream: true }), 60)
     stream(frame(GROUND, 0, json({ release: null })))

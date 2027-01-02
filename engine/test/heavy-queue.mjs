@@ -20,13 +20,15 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 // Under ~/.cache like the queue's own temp files, never /tmp.
 const ROOT = join(homedir(), '.cache', 'vw-heavy-test')
 mkdirSync(ROOT, { recursive: true })
-const clean = { VW_DATA_ROOT: '', ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
+// What the shell or the heavy job this check runs in may have set for the queue, GPU turns or the workbench (#3004): none
+// of it reaches a case, whose own values are in `clean`.
+const OUTER = /^(?:VW_DATA_ROOT$|VW_HEAVY_|VW_WORKBENCH_|ENGINE_TURN|ENGINE_QUIET|ENGINE_IGPU_TURNS$)/
+const clean = { ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000', VW_HEAVY_RAM_FREE_MB: '64000' }
 const fresh = () => {
   const home = mkdtempSync(join(ROOT, 'home-'))
   mkdirSync(join(home, '.village'), { recursive: true })
-  const env = { ...process.env, ...clean, HOME: home }
-  for (const k of Object.keys(clean)) if (!clean[k]) delete env[k]
-  return { home, env }
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !OUTER.test(k)))
+  return { home, env: { ...inherited, ...clean, HOME: home } }
 }
 const heavy = (env, args, script = HEAVY) => {
   const r = spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8', timeout: 60_000 })
@@ -52,6 +54,22 @@ const spans = (file) => {
 const homes = []
 
 try {
+  // ── Run inside a heavy job, a case still has nothing of that job (#3004) ──
+  {
+    // Every name heavy.ts reads, so one added there later is asked about here too, and those it or a job only passes on.
+    const read = [...readFileSync(HEAVY, 'utf8').matchAll(/process\.env\.(\w+)/g)].map((m) => m[1]).filter((k) => k !== 'PATH')
+    const names = [...new Set([...read, 'VW_HEAVY_CLASS', 'VW_WORKBENCH_STATE', 'VW_WORKBENCH_START_MS', 'ENGINE_TURN', 'ENGINE_QUIET', 'ENGINE_QUIET_REF'])]
+    const before = names.map((k) => [k, process.env[k]])
+    try {
+      for (const k of names) process.env[k] = 'outer'
+      const { home, env } = fresh(); homes.push(home)
+      const leaked = names.filter((k) => env[k] !== clean[k])
+      check(['VW_HEAVY_JOB', 'VW_HEAVY_TURN_LENT', 'ENGINE_TURN_MAX'].every((k) => read.includes(k)) && !leaked.length, `none of the ${names.length} variables of an outer job reach a case (${leaked.join() || 'none'})`)
+    } finally {
+      for (const [k, v] of before) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    }
+  }
+
   // ── Queue stats use wall time for occupancy, whole jobs for percentiles ──
   {
     for (const [raw, ms] of [['all', null], ['2s', 2000], ['30m', 1_800_000], ['1h', 3_600_000], ['2.5h', 9_000_000], ['24h', 86_400_000], ['7d', 604_800_000]]) {
@@ -2108,7 +2126,7 @@ try {
   }
   {
     const is = (got, want, what) => check(isDeepStrictEqual(got, want), `${what} (${JSON.stringify(got)})`)
-    const { home } = fresh(); homes.push(home)
+    const { home, env } = fresh(); homes.push(home)
     const p = (pid, ppid, pgrp = pid, comm = 'app') => ({ pid, ppid, pgrp, comm }), app = (pid, vramMb = 1000) => ({ pid, vramMb })
     const live = [{ id: 'synthetic-outside-gpu', state: 'running', runner: { pid: 100, start: null }, exec: { pid: 101, start: null }, jobPid: 102 }]
     const procs = [p(100, 1), p(101, 100, 100), p(102, 101), p(103, 1, 102), p(104, 102), p(105, 104), p(200, 1), p(300, 1), p(301, 300)]
@@ -2122,7 +2140,7 @@ try {
     mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'daemon.json'), JSON.stringify({ pid: 400, serverPid: 401 }))
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { outsideGpuProcs } from ${JSON.stringify(new URL('../heavy.ts', import.meta.url).href)}
       const procs = [400, 401, 402, 500].map((pid) => ({ pid, ppid: pid === 402 ? 400 : 1, pgrp: pid, comm: 'x' }))
-      console.log(outsideGpuProcs([{ id: 'daemonic' }], { procs, apps: procs.map(({ pid }) => ({ pid, vramMb: 900 })) }).procs.map((q) => q.pid).join())`], { env: { ...process.env, VW_DATA_ROOT: '', HOME: home }, encoding: 'utf8' })
+      console.log(outsideGpuProcs([{ id: 'daemonic' }], { procs, apps: procs.map(({ pid }) => ({ pid, vramMb: 900 })) }).procs.map((q) => q.pid).join())`], { env, encoding: 'utf8' })
     is(r.stdout.trim(), '500', 'a job\'s daemon and what is under it are its own')
 
     is(outsideGpuProcs([], { apps: null }), null, 'nothing known is not none')

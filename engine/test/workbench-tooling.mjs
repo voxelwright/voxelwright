@@ -489,8 +489,19 @@ try {
       assert.equal(p.startsWith(sysTmp), false, `${p} must never live under os.tmpdir()`)
       assert.equal(p.startsWith(WORKTREE_ROOT), true, `${p} must stay inside worktree`)
     }
-    const defaultArgs = parseWorkbenchArgs(['check'])
-    assert.equal(defaultArgs.statePath, DEFAULT_STATE, 'default --state resolves to worktree daemon.json')
+    // The heavy queue (heavy.ts) gives each job a VW_WORKBENCH_STATE of its own, so this may be set here already (#3004).
+    const outerState = process.env.VW_WORKBENCH_STATE
+    try {
+      delete process.env.VW_WORKBENCH_STATE
+      assert.equal(parseWorkbenchArgs(['check']).statePath, DEFAULT_STATE, 'default --state resolves to worktree daemon.json')
+      const jobState = join(tmp, 'job', 'daemon.json'), givenState = join(tmp, 'given', 'daemon.json')
+      process.env.VW_WORKBENCH_STATE = jobState
+      assert.equal(parseWorkbenchArgs(['check']).statePath, jobState, 'VW_WORKBENCH_STATE, as heavy.ts sets it, replaces the default')
+      assert.equal(parseWorkbenchArgs(['check', '--state', givenState]).statePath, givenState, '--state wins over VW_WORKBENCH_STATE')
+    } finally {
+      if (outerState === undefined) delete process.env.VW_WORKBENCH_STATE
+      else process.env.VW_WORKBENCH_STATE = outerState
+    }
     console.log('  ok   worktree-scoped workbench paths under <worktree>/.voxelwright/workbench/')
   }
 
